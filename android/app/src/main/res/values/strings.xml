@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BookTorr</string>
+    <string name="notification_channel">BookTorr</string>
+    <string name="notification_title">BookTorr работает</string>
+    <string name="notification_text">Сервер книг запущен в фоне</string>
+    <string name="notification_stop">Остановить</string>
+    <string name="server_starting">Запускаем сервер…</string>
+    <string name="server_failed">Не удалось запустить сервер BookTorr</string>
+</resources>

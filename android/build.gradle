@@ -1,0 +1,5 @@
+// Top-level build file. The Android Gradle Plugin version is pinned to a
+// release that works with the Gradle 7.5.x wrapper used by the build script.
+plugins {
+    id 'com.android.application' version '7.4.2' apply false
+}

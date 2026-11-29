@@ -1,0 +1,66 @@
+<div align="center">
+
+<img src="web/static/logo.png" alt="Логотип BookTorr" width="96" height="96" />
+
+# BookTorr
+
+Самохостинговая библиотека электронных и аудиокниг поверх торрентов
+
+Go (SQLite FTS5) · React & Gravity UI · OPDS · MCP · Android APK
+
+[![Release](https://img.shields.io/github/v/release/Dift45445/BookTorr?style=flat-square&color=1E4ED8)](https://github.com/Dift45445/BookTorr/releases/latest)
+[![License](https://img.shields.io/badge/license-AGPLv3-18BC8E?style=flat-square)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-SQLite%20FTS5-1299C7?style=flat-square)](https://go.dev/)
+<a href="https://github.com/gravity-ui"><img src="https://img.shields.io/badge/UI-Gravity%20UI-1E4ED8?style=flat-square" alt="Gravity UI" /></a>
+<a href="https://t.me/booktorrent"><img src="https://img.shields.io/badge/Telegram-@booktorrent-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram" /></a>
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android-4A6896?style=flat-square)](https://github.com/Dift45445/BookTorr)
+
+<strong>Русский</strong> · <a href="README.en.md">English</a>
+
+</div>
+
+## Возможности
+
+- **Каталог и быстрый поиск** — работа с торрент-раздачами, файлами FB2/EPUB и базами INPX. Полнотекстовый поиск (SQLite FTS5) мгновенно находит книги по названию, автору, серии, жанру или тексту.
+- **Аудиокниги** — потоковое воспроизведение напрямую из торрентов и локальных папок без скачивания всей раздачи целиком.
+- **Моя полка** — избранное, любимые авторы и прогресс чтения. Обложки извлекаются локально при первом открытии и кэшируются без фоновой нагрузки.
+- **OPDS-каталог** — встроенный `/opds` для подключения читалок (KOReader, Cool Reader, FBReader и др.).
+- **MCP-сервер для ИИ-агентов** — доступ к библиотеке в режиме чтения по HTTP SSE (`/api/mcp`) и stdio (`booktorr -mcp`): поиск, обзор каталога, метаданные, оглавление и чтение глав. Готовая инструкция по подключению скачивается прямо из веб-интерфейса и лежит в [`MCP_GUIDE.md`](MCP_GUIDE.md).
+- **Адаптивный интерфейс** — минималистичный UI на React и Gravity UI для ПК и смартфонов с автоматической оптимизацией под экраны E-Ink.
+
+## Быстрый старт
+
+Возьмите артефакты из [Releases](https://github.com/Dift45445/BookTorr/releases/latest):
+
+| Платформа | Файл |
+|---|---|
+| Windows | `booktorr.exe` |
+| Linux amd64 | `booktorr-linux-amd64` |
+| Linux arm64 | `booktorr-linux-arm64` |
+| Linux armv7 (Pi) | `booktorr-linux-armv7` |
+| Android | `booktorr.apk` |
+
+```bash
+booktorr.exe -dir C:\data\booktorr -http :8090      # Windows
+./booktorr-linux-amd64 -dir /opt/booktorr/data -http :8090   # Linux
+```
+
+Откройте `http://localhost:8090` — каталог, полка и OPDS готовы. Android APK идёт со встроенным Go-сервером, телефон становится самостоятельной библиотекой.
+
+## Сборка из исходников
+
+```bash
+# 1) фронтенд: Vite -> web/static (эмбедится в бинарник через go:embed)
+cd frontend && npm ci && npm run build && cd ..
+
+# 2) сервер
+go build -tags fts5 -trimpath -ldflags "-s -w" -o dist/booktorr ./cmd/booktorr
+```
+
+- Android APK: `powershell -File scripts/build-apk.ps1` (нужны `$env:ANDROID_HOME` и `$env:JAVA_HOME`, JDK 17).
+- Linux-бинарники: `powershell -File scripts/build-linux.ps1` / `scripts/build-linux.sh`.
+- Все сборки: `scripts/build-all.bat` (`%GOEXE%`, fallback `go`).
+
+## Лицензия
+
+GNU AGPLv3 — см. [`LICENSE`](LICENSE).
