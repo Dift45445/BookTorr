@@ -1,4 +1,4 @@
-﻿# Builds static BookTorr binaries for Linux from Windows.
+# Builds static BookTorr binaries for Linux from Windows.
 #
 # Usage:
 #   powershell -File scripts\build-linux.ps1            # amd64 + arm64
@@ -20,7 +20,7 @@ $go = if ($GoPath) { $GoPath } else { (Get-Command go -ErrorAction SilentlyConti
 if (-not $go) {
     $candidates = @(
         (Join-Path $env:ProgramFiles "Go\bin\go.exe"),
-        "$env:ProgramFiles\Go\bin\go.exe",
+        "C:\Go\bin\go.exe",
         (Join-Path $env:USERPROFILE "go\bin\go.exe")
     )
     foreach ($candidate in $candidates) {
@@ -66,67 +66,3 @@ try {
 Write-Host ""
 Get-ChildItem (Join-Path $dist "booktorr-linux-*") |
     ForEach-Object { "{0} | {1} bytes" -f $_.Name, $_.Length }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

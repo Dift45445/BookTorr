@@ -244,6 +244,12 @@ export function AppProvider({children}: {children: React.ReactNode}) {
 
   const toast = useCallback(
     (title: string, theme: ToastTheme = 'normal', autoHiding = 4200) => {
+      try {
+        const ui = uiPrefs();
+        if (ui.internal_notifications === false) return;
+      } catch (err) {
+        console.error(err);
+      }
       const name = 'booktorr-toast-' + ++toastCounter;
       toaster.add({name, title, theme, autoHiding, isClosable: true});
     },
@@ -346,7 +352,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
       if (s.genre) params.set('genre', s.genre);
       if (s.lang) params.set('lang', s.lang);
       if (s.torrentHash) params.set('torrent', s.torrentHash);
-      if (s.contentType && s.contentType !== 'all') params.set('type', s.contentType);
+      if (s.contentType) params.set('type', s.contentType);
       if (s.sort) params.set('sort', s.sort);
       if (s.favorite) params.set('favorite', '1');
       params.set('page', String(s.page));
@@ -360,7 +366,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
         !s.lang &&
         !s.torrentHash &&
         !s.favorite &&
-        (!s.contentType || s.contentType === 'all') &&
+        !s.contentType &&
         !s.sort;
       if (empty) {
         if (seq === searchSeq.current) {
@@ -631,8 +637,10 @@ export function AppProvider({children}: {children: React.ReactNode}) {
       const apiBridge = bridge();
       if (apiBridge && item && item.local_path) {
         try {
-          apiBridge.openBook(item.local_path);
-          toast('Открываем книгу в системной читалке', 'success');
+          apiBridge.openBook(item.local_path, '', prefs.book_reader_app || '');
+          if (prefs.internal_notifications !== false) {
+            toast('Открываем книгу в системной читалке', 'success');
+          }
           return;
         } catch (err) {
           console.error(err);
@@ -942,9 +950,19 @@ export function AppProvider({children}: {children: React.ReactNode}) {
 
   const openPlaylistUrl = useCallback(
     (bookId: number) => {
-      openPlaylist(assetURL('/api/books/' + bookId + '/playlist.m3u8'));
+      const url = assetURL('/api/books/' + bookId + '/playlist.m3u8');
+      const api = bridge();
+      if (isAndroid && api && typeof api.openAudio === 'function') {
+        try {
+          api.openAudio(new URL(url, window.location.origin).href, prefs.audio_player_app || '');
+          return;
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      openPlaylist(url, prefs.audio_player_app || '');
     },
-    [],
+    [isAndroid, openPlaylist, prefs.audio_player_app],
   );
 
   const pollAudioStatus = useCallback(

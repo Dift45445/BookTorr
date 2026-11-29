@@ -670,6 +670,8 @@ func (db *DB) searchBooks(p SearchParams, substring bool) ([]Book, int, error) {
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(p.ContentType)) {
+	case "all":
+		// No format restriction: text and audio books together.
 	case "audio":
 		conditions = append(conditions, `b.id IN (
 			SELECT sx.book_id FROM book_sources sx WHERE lower(sx.ext) IN `+audioExtSQL+`)`)

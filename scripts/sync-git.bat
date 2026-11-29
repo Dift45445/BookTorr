@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set ROOT=%~dp0..
+set ROOT=C:\Users\sofya\Desktop\booktorr
 set DST=%ROOT%\BookTorrGit
 cd /d %ROOT%
 
@@ -41,9 +41,7 @@ if exist %DST%\android\local.properties del /q %DST%\android\local.properties
 if exist %DST%\android\app\build\outputs rmdir /s /q %DST%\android\app\build\outputs
 
 cd /d %DST%
-"git" add -A
+"C:\Users\sofya\AppData\Local\GitHubDesktop\app-3.6.4\resources\app\git\cmd\git.exe" add -A
 echo [sync] staged changes:
-"git" status --porcelain
+"C:\Users\sofya\AppData\Local\GitHubDesktop\app-3.6.4\resources\app\git\cmd\git.exe" status --porcelain
 echo SYNC_DONE
-
-

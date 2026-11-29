@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$SkipGo,
     [switch]$Offline,
     [string]$GradlePath = ""
@@ -48,7 +48,7 @@ Set-Content -LiteralPath $localProperties -Value "sdk.dir=$sdkForProperties" -En
 Write-Host "  sdk:     $sdk"
 
 # Gradle 7.5.x is the last series that works with AGP 7.4 and JDK 17.
-$jdk17 = Get-ChildItem "$env:ProgramFiles\Microsoft\jdk-17*" -Directory -ErrorAction SilentlyContinue |
+$jdk17 = Get-ChildItem "C:\Program Files\Microsoft\jdk-17*" -Directory -ErrorAction SilentlyContinue |
     Select-Object -First 1
 if ($jdk17) {
     $env:JAVA_HOME = $jdk17.FullName
@@ -83,67 +83,3 @@ if (-not (Test-Path $apk)) { throw "APK was not produced: $apk" }
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 Copy-Item -LiteralPath $apk -Destination (Join-Path $distDir "booktorr.apk") -Force
 Write-Host "  apk:     $(Join-Path $distDir 'booktorr.apk')"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

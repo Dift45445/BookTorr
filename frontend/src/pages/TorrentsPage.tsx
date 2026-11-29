@@ -53,6 +53,7 @@ export function TorrentsPage() {
     browseTorrent,
     prefs,
     toast,
+    isAndroid,
   } = app;
   const [magnet, setMagnet] = useState('');
   const [adding, setAdding] = useState(false);
@@ -210,44 +211,74 @@ export function TorrentsPage() {
             Добавить magnet
           </Button>
         </form>
-        <div
-          className={'bt-dropzone' + (dragActive ? ' bt-dropzone--active' : '')}
-          onClick={onDropZoneClick}
-          onDragEnter={onDragEnter}
-          onDragOver={onDragOver}
-          onDragLeave={onDragLeave}
-          onDrop={onDrop}
-          role="button"
-          tabIndex={0}
-          aria-label="Перетащите .torrent файл сюда или нажмите для выбора"
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              onDropZoneClick();
-            }
-          }}
-        >
-          <input
-            ref={torrentInput}
-            type="file"
-            accept=".torrent,application/x-bittorrent"
-            hidden
-            onChange={(event) => void pickTorrent(event.target.files?.[0] || null)}
-          />
-          <CloudArrowUpIn width={22} height={22} className="bt-dropzone-icon" />
-          <Text as="p" variant="subheader-2" className="bt-dropzone-title">
-            Перетащите .torrent файл сюда или нажмите для выбора
-          </Text>
-          <Text color="secondary" className="bt-dropzone-sub">
-            Поддерживаются файлы .torrent (можно выбрать один или несколько)
-          </Text>
-          {dropName ? (
-            <Text color="secondary" className="bt-dropzone-file">
-              {uploading ? 'Загружаем: ' : 'Выбран файл: '}
-              {dropName}
+        {isAndroid ? (
+          <div className="bt-android-torrent-pick">
+            <input
+              ref={torrentInput}
+              type="file"
+              accept=".torrent,application/x-bittorrent"
+              hidden
+              onChange={(event) => void pickTorrent(event.target.files?.[0] || null)}
+            />
+            <Button
+              view="action"
+              size="l"
+              className="bt-android-torrent-button"
+              onClick={onDropZoneClick}
+              loading={uploading}
+            >
+              <Button.Icon>
+                <FileArrowUp />
+              </Button.Icon>
+              Выбрать .torrent файл
+            </Button>
+            {dropName ? (
+              <Text color="secondary" className="bt-dropzone-file">
+                {uploading ? 'Загружаем: ' : 'Выбран файл: '}
+                {dropName}
+              </Text>
+            ) : null}
+          </div>
+        ) : (
+          <div
+            className={'bt-dropzone' + (dragActive ? ' bt-dropzone--active' : '')}
+            onClick={onDropZoneClick}
+            onDragEnter={onDragEnter}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+            role="button"
+            tabIndex={0}
+            aria-label="Перетащите .torrent файл сюда или нажмите для выбора"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onDropZoneClick();
+              }
+            }}
+          >
+            <input
+              ref={torrentInput}
+              type="file"
+              accept=".torrent,application/x-bittorrent"
+              hidden
+              onChange={(event) => void pickTorrent(event.target.files?.[0] || null)}
+            />
+            <CloudArrowUpIn width={22} height={22} className="bt-dropzone-icon" />
+            <Text as="p" variant="subheader-2" className="bt-dropzone-title">
+              Перетащите .torrent файл сюда или нажмите для выбора
             </Text>
-          ) : null}
-        </div>
+            <Text color="secondary" className="bt-dropzone-sub">
+              Поддерживаются файлы .torrent (можно выбрать один или несколько)
+            </Text>
+            {dropName ? (
+              <Text color="secondary" className="bt-dropzone-file">
+                {uploading ? 'Загружаем: ' : 'Выбран файл: '}
+                {dropName}
+              </Text>
+            ) : null}
+          </div>
+        )}
       </Card>
 
       <div className="bt-torrent-toolbar">
