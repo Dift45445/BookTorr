@@ -2,6 +2,43 @@ plugins {
     id 'com.android.application'
 }
 
+def keystorePropertiesFile = new File(rootProject.projectDir, "keystore.properties")
+if (!keystorePropertiesFile.exists()) {
+    keystorePropertiesFile = new File(rootProject.projectDir, "android/keystore.properties")
+}
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
+def resolvedStoreFile = null
+for (candidate in ['storeFile', 'keystoreFile', 'store.file', 'keystore.file']) {
+    def v = keystoreProperties[candidate]
+    if (v != null && v.toString().trim() != '') { resolvedStoreFile = v.toString().trim(); break }
+}
+if (resolvedStoreFile == null) resolvedStoreFile = System.getenv('BOOKTORR_KEYSTORE_FILE')
+
+def resolvedStorePassword = null
+for (candidate in ['storePassword', 'keystorePassword', 'store.password', 'keystore.password']) {
+    def v = keystoreProperties[candidate]
+    if (v != null && v.toString().trim() != '') { resolvedStorePassword = v.toString().trim(); break }
+}
+if (resolvedStorePassword == null) resolvedStorePassword = System.getenv('BOOKTORR_KEYSTORE_PASSWORD')
+
+def resolvedKeyAlias = null
+for (candidate in ['keyAlias', 'keystoreKeyAlias', 'key.alias', 'alias']) {
+    def v = keystoreProperties[candidate]
+    if (v != null && v.toString().trim() != '') { resolvedKeyAlias = v.toString().trim(); break }
+}
+if (resolvedKeyAlias == null) resolvedKeyAlias = System.getenv('BOOKTORR_KEY_ALIAS')
+
+def resolvedKeyPassword = null
+for (candidate in ['keyPassword', 'keystoreKeyPassword', 'key.password', 'keystore.key.password']) {
+    def v = keystoreProperties[candidate]
+    if (v != null && v.toString().trim() != '') { resolvedKeyPassword = v.toString().trim(); break }
+}
+if (resolvedKeyPassword == null) resolvedKeyPassword = System.getenv('BOOKTORR_KEY_PASSWORD')
+
 android {
     namespace 'com.booktorr.app'
     compileSdk 34
@@ -10,13 +47,25 @@ android {
         applicationId "com.booktorr.app"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode 3
+        versionName "1.0.2"
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePropertiesFile.exists() || resolvedStoreFile) {
+                if (resolvedStoreFile) storeFile file(resolvedStoreFile)
+                if (resolvedStorePassword) storePassword resolvedStorePassword
+                if (resolvedKeyAlias) keyAlias resolvedKeyAlias
+                if (resolvedKeyPassword) keyPassword resolvedKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            signingConfig signingConfigs.release
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }

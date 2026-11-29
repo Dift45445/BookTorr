@@ -159,7 +159,18 @@ a {
 
 @media (max-width: 767px) {
   .bt-footer {
-    padding: var(--g-spacing-4);
+    padding: var(--g-spacing-3) var(--g-spacing-4);
+  }
+  .bt-footer .g-flex {
+    flex-wrap: wrap !important;
+    gap: var(--g-spacing-3) !important;
+  }
+  .bt-footer .g-flex > .g-flex {
+    flex-wrap: wrap !important;
+    gap: var(--g-spacing-3) !important;
+  }
+  .bt-footer .g-button {
+    flex-shrink: 0;
   }
 }
 

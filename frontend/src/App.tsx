@@ -1,7 +1,7 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {AsideHeader, MobileHeader, type AsideHeaderItem} from '@gravity-ui/navigation';
 import {Button, Dialog, Text, useToaster} from '@gravity-ui/uikit';
-import {Bookmark, BookOpen, Gear, Magnet} from '@gravity-ui/icons';
+import {Bookmark, BookOpen, Gear, LogoTelegram, Magnet} from '@gravity-ui/icons';
 import {FooterShowcase} from './components/FooterShowcase';
 import {useApp} from './app-context';
 import {bridge, isAndroidApp} from './bridge';
@@ -16,6 +16,7 @@ import {ConnectionBadge} from './components/ui';
 const LOGO_URL = import.meta.env.BASE_URL + 'logo.png';
 
 export const GITHUB_REPO_URL = 'https://github.com/Dift45445/BookTorr';
+export const TELEGRAM_CHANNEL_URL = 'https://t.me/booktorrent';
 
 class ErrorBoundary extends React.Component<
   {children: React.ReactNode},
@@ -126,6 +127,26 @@ export function App() {
     }
   };
 
+  const handleTelegramClick = () => {
+    if (TELEGRAM_CHANNEL_URL) {
+      const api = bridge();
+      if (isAndroidApp() && api && typeof api.openExternal === 'function') {
+        try {
+          api.openExternal(TELEGRAM_CHANNEL_URL);
+          return;
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      window.open(TELEGRAM_CHANNEL_URL, '_blank', 'noopener,noreferrer');
+    } else {
+      toaster.add({
+        name: 'telegram-channel-notice',
+        title: 'Telegram-канал BookTorr появится после публикации',
+      });
+    }
+  };
+
   const menuItems = useMemo<AsideHeaderItem[]>(
     () => [
       ...SECTIONS.slice(0, 3).map((entry) => ({
@@ -199,6 +220,7 @@ export function App() {
             logo={LOGO_URL}
             onMcpClick={() => setSection('mcp')}
             onGithubClick={handleGithubClick}
+            onTelegramClick={handleTelegramClick}
           />
         </div>
       )}
@@ -227,6 +249,7 @@ export function App() {
             logo={LOGO_URL}
             onMcpClick={() => setSection('mcp')}
             onGithubClick={handleGithubClick}
+            onTelegramClick={handleTelegramClick}
           />
         </div>
       )}

@@ -13,6 +13,19 @@ $distDir = Join-Path $root "dist"
 Write-Host "BookTorr Android build"
 Write-Host "  project: $root"
 
+if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
+    $goSdkBin = Join-Path $env:USERPROFILE "go_sdk\go\bin"
+    if (-not (Test-Path (Join-Path $goSdkBin "go.exe"))) {
+        $goSdkBin = "C:\Users\sofya\go_sdk\go\bin"
+    }
+    if (Test-Path (Join-Path $goSdkBin "go.exe")) {
+        $env:PATH = "$goSdkBin;$env:PATH"
+        Write-Host "  go:      added $goSdkBin to PATH"
+    } else {
+        throw "go not found in PATH and C:\Users\sofya\go_sdk\go\bin\go.exe is missing."
+    }
+}
+
 if (-not $SkipGo) {
     New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
     $oldGOOS = $env:GOOS
@@ -73,13 +86,37 @@ if (-not $GradlePath) {
 }
 Write-Host "  gradle:  $GradlePath"
 
-$arguments = @("-p", $androidDir, "assembleDebug", "--no-daemon")
-if ($Offline) { $arguments += "--offline" }
-& $GradlePath @arguments
-if ($LASTEXITCODE -ne 0) { throw "Gradle build failed with exit code $LASTEXITCODE" }
+$keystorePropertiesFile = Join-Path $androidDir "keystore.properties"
+$hasKeystoreFile = Test-Path $keystorePropertiesFile
+$hasKeystoreEnv = $env:BOOKTORR_KEYSTORE_FILE -or $env:BOOKTORR_KEYSTORE_PASSWORD -or $env:BOOKTORR_KEY_ALIAS -or $env:BOOKTORR_KEY_PASSWORD
+$signingConfigured = $hasKeystoreFile -or $hasKeystoreEnv
 
-$apk = Join-Path $androidDir "app\build\outputs\apk\debug\app-debug.apk"
-if (-not (Test-Path $apk)) { throw "APK was not produced: $apk" }
-New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-Copy-Item -LiteralPath $apk -Destination (Join-Path $distDir "booktorr.apk") -Force
-Write-Host "  apk:     $(Join-Path $distDir 'booktorr.apk')"
+if ($signingConfigured) {
+    if ($hasKeystoreFile) {
+        Write-Host "  signing: android/keystore.properties found -> assembleRelease"
+    } else {
+        Write-Host "  signing: BOOKTORR_* env vars found -> assembleRelease"
+    }
+    $arguments = @("-p", $androidDir, "assembleRelease", "--no-daemon")
+    if ($Offline) { $arguments += "--offline" }
+    & $GradlePath @arguments
+    if ($LASTEXITCODE -ne 0) { throw "Gradle build failed with exit code $LASTEXITCODE" }
+
+    $apk = Join-Path $androidDir "app\build\outputs\apk\release\app-release.apk"
+    if (-not (Test-Path $apk)) { throw "Release APK was not produced: $apk" }
+    New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+    Copy-Item -LiteralPath $apk -Destination (Join-Path $distDir "booktorr.apk") -Force
+    Write-Host "  apk:     $(Join-Path $distDir 'booktorr.apk') (release, signed)"
+} else {
+    Write-Host "  signing: no android/keystore.properties and no BOOKTORR_* env vars -> assembleDebug (unsigned)"
+    $arguments = @("-p", $androidDir, "assembleDebug", "--no-daemon")
+    if ($Offline) { $arguments += "--offline" }
+    & $GradlePath @arguments
+    if ($LASTEXITCODE -ne 0) { throw "Gradle build failed with exit code $LASTEXITCODE" }
+
+    $apk = Join-Path $androidDir "app\build\outputs\apk\debug\app-debug.apk"
+    if (-not (Test-Path $apk)) { throw "APK was not produced: $apk" }
+    New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+    Copy-Item -LiteralPath $apk -Destination (Join-Path $distDir "booktorr.apk") -Force
+    Write-Host "  apk:     $(Join-Path $distDir 'booktorr.apk') (debug)"
+}
