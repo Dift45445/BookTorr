@@ -432,6 +432,10 @@ a {
   font-size: 13px;
   line-height: 1.4;
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .bt-book-meta {
@@ -1257,6 +1261,33 @@ a {
   .bt-setting-control {
     padding-top: 2px;
   }
+
+  .g-dialog__modal {
+    max-width: calc(100vw - 24px);
+    max-height: 90dvh;
+    overflow-x: hidden;
+  }
+
+  .g-dialog__content {
+    max-height: calc(90dvh - 80px);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .g-dialog .bt-cover--detail,
+  .g-dialog__modal .bt-cover--detail {
+    width: auto;
+    max-width: 140px;
+    height: auto;
+    max-height: 210px;
+    aspect-ratio: 2 / 3;
+  }
+
+  .g-dialog .bt-cover--detail .bt-cover-img,
+  .g-dialog__modal .bt-cover--detail .bt-cover-img {
+    object-fit: contain;
+  }
 }
 
 /* E-Ink mode: highest priority, monochrome, no motion or shadows. */
@@ -1663,6 +1694,139 @@ body.eink-mode .bt-shelf-cover {
     flex-wrap: wrap;
     gap: 8px;
     width: 100%;
+  }
+
+  .bt-book-card {
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .bt-book-level-top {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+    width: 100%;
+  }
+
+  .bt-book-cover-wrap {
+    width: 84px;
+    min-width: 84px;
+    flex: none;
+  }
+
+  .bt-book-cover-wrap .bt-cover--card {
+    width: 84px;
+    height: auto;
+    max-height: none;
+    aspect-ratio: 2 / 3;
+    object-fit: cover;
+    border-radius: 8px;
+  }
+
+  .bt-book-title-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .bt-book-title {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .bt-book-labels {
+    flex-wrap: wrap;
+  }
+
+  .bt-book-level-meta {
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .bt-book-authors {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  .bt-book-meta {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .bt-book-level-actions {
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .bt-book-actions-primary {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .bt-book-actions-primary .g-button {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+  }
+
+  .bt-book-actions-side {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .bt-book-actions-side .g-button,
+  .bt-book-title-row .bt-fav-button {
+    min-width: 44px;
+    min-height: 44px;
+    width: 44px;
+  }
+
+  .bt-rating {
+    display: flex;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+    gap: 2px;
+    overflow: visible;
+  }
+
+  .bt-rating .g-button {
+    min-width: auto;
+    min-height: auto;
+    width: auto;
+    height: auto;
+    flex: none;
+  }
+
+  .bt-book-disclosure {
+    width: 100%;
+  }
+
+  .bt-source-list {
+    width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .bt-source-row {
+    flex-wrap: wrap;
   }
 
   .bt-magnet-row .g-text-input {

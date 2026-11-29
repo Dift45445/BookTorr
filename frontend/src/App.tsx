@@ -1,9 +1,10 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {AsideHeader, MobileHeader, type AsideHeaderItem} from '@gravity-ui/navigation';
-import {Dialog, Text, useToaster} from '@gravity-ui/uikit';
+import {Button, Dialog, Text, useToaster} from '@gravity-ui/uikit';
 import {Bookmark, BookOpen, Gear, Magnet} from '@gravity-ui/icons';
 import {FooterShowcase} from './components/FooterShowcase';
 import {useApp} from './app-context';
+import {bridge, isAndroidApp} from './bridge';
 import type {Section} from './types';
 import {CatalogPage} from './pages/CatalogPage';
 import {McpPage} from './pages/McpPage';
@@ -14,7 +15,42 @@ import {ConnectionBadge} from './components/ui';
 
 const LOGO_URL = import.meta.env.BASE_URL + 'logo.png';
 
-export const GITHUB_REPO_URL = ''; // Указать ссылку на репозиторий после публикации
+export const GITHUB_REPO_URL = 'https://github.com/Dift45445/BookTorr';
+
+class ErrorBoundary extends React.Component<
+  {children: React.ReactNode},
+  {hasError: boolean; error: Error | null}
+> {
+  constructor(props: {children: React.ReactNode}) {
+    super(props);
+    this.state = {hasError: false, error: null};
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return {hasError: true, error};
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('App ErrorBoundary caught:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError && this.state.error) {
+      return (
+        <div className="bt-page" style={{display: 'flex', flexDirection: 'column', gap: 12, padding: 16}}>
+          <Text variant="subheader-1">Что-то пошло не так</Text>
+          <Text color="secondary" style={{whiteSpace: 'pre-wrap'}}>
+            {this.state.error.message}
+          </Text>
+          <Button view="action" onClick={() => window.location.reload()}>
+            Перезагрузить
+          </Button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const SECTIONS: Array<{id: Section; title: string; icon: typeof BookOpen}> = [
   {id: 'catalog', title: 'Каталог', icon: BookOpen},
@@ -72,6 +108,15 @@ export function App() {
 
   const handleGithubClick = () => {
     if (GITHUB_REPO_URL) {
+      const api = bridge();
+      if (isAndroidApp() && api && typeof api.openExternal === 'function') {
+        try {
+          api.openExternal(GITHUB_REPO_URL);
+          return;
+        } catch (err) {
+          console.error(err);
+        }
+      }
       window.open(GITHUB_REPO_URL, '_blank', 'noopener,noreferrer');
     } else {
       toaster.add({
@@ -145,7 +190,9 @@ export function App() {
       renderContent={() => (
         <div ref={contentRef} className="bt-desktop-content">
           <main style={{flex: 1}}>
-            <Page section={section} />
+            <ErrorBoundary>
+              <Page section={section} />
+            </ErrorBoundary>
           </main>
           <FooterShowcase
             className="bt-footer"
@@ -171,7 +218,9 @@ export function App() {
       renderContent={() => (
         <div ref={contentRef} className="bt-mobile-content">
           <main style={{flex: 1}}>
-            <Page section={section} />
+            <ErrorBoundary>
+              <Page section={section} />
+            </ErrorBoundary>
           </main>
           <FooterShowcase
             className="bt-footer"

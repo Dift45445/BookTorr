@@ -88,12 +88,14 @@ export function ConnectionBadge() {
 export function SettingRow({
   title,
   subtitle,
+  hint,
   icon,
   onClick,
   control,
 }: {
   title: React.ReactNode;
   subtitle?: React.ReactNode;
+  hint?: React.ReactNode;
   icon?: React.ReactNode;
   onClick?: () => void;
   control?: React.ReactNode;
@@ -110,6 +112,9 @@ export function SettingRow({
           <span className="settings-row-title">{title}</span>
           {subtitle ? (
             <span className="settings-row-sub">{subtitle}</span>
+          ) : null}
+          {hint ? (
+            <span className="settings-row-hint">{hint}</span>
           ) : null}
         </span>
       </span>

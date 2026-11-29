@@ -3,6 +3,9 @@ export interface UIPrefs {
   covers: boolean;
   torrentsAlpha: boolean;
   stopLocal: boolean;
+  book_reader_app: string;
+  audio_player_app: string;
+  internal_notifications: boolean;
 }
 
 export const UI_STORAGE_KEY = 'booktorr.ui';
@@ -11,6 +14,9 @@ export const DEFAULT_UI: UIPrefs = {
   covers: true,
   torrentsAlpha: false,
   stopLocal: false,
+  book_reader_app: '',
+  audio_player_app: '',
+  internal_notifications: true,
 };
 
 export function uiPrefs(): UIPrefs {

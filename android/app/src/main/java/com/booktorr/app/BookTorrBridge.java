@@ -1,28 +1,36 @@
 package com.booktorr.app;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.util.Log;
 import android.webkit.JavascriptInterface;
 import android.widget.Toast;
 
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 
 /** JavaScript bridge exposed to the BookTorr Web UI inside the Android WebView. */
 public class BookTorrBridge {
+    private static final String TAG = "BookTorr";
     private final Activity activity;
     private final String serverUrl;
 
@@ -160,18 +168,183 @@ public class BookTorrBridge {
         }
     }
 
+    /** Opens an http(s) URL in the external system browser instead of the WebView. */
     @JavascriptInterface
-    public void clearDefaultApps() {
+    public void openExternal(String url) {
+        if (url == null || url.isEmpty()) return;
         try {
-            PackageManager pm = activity.getPackageManager();
-            pm.clearPackagePreferredActivities(activity.getPackageName());
-            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-            intent.setData(Uri.parse("package:" + activity.getPackageName()));
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(intent);
         } catch (Exception err) {
-            toast("Не удалось открыть настройки приложения");
+            toast("Не удалось открыть ссылку");
         }
+    }
+
+    /** Returns installed audio players as JSON [{packageName, label, recommended}]. VLC first. */
+    @JavascriptInterface
+    public String getInstalledAudioPlayers() {
+        JSONArray result = new JSONArray();
+        PackageManager pm = activity.getPackageManager();
+        try {
+            Intent query = new Intent(Intent.ACTION_VIEW);
+            query.setType("audio/*");
+            List<ResolveInfo> matches = pm.queryIntentActivities(query, 0);
+            List<ResolveInfo> vlc = new ArrayList<>();
+            List<ResolveInfo> others = new ArrayList<>();
+            for (ResolveInfo info : matches) {
+                if (info.activityInfo == null || info.activityInfo.packageName == null) continue;
+                if (info.activityInfo.packageName.equals(activity.getPackageName())) continue;
+                if ("org.videolan.vlc".equals(info.activityInfo.packageName)) {
+                    vlc.add(info);
+                } else {
+                    others.add(info);
+                }
+            }
+            others.sort(Comparator.comparing(info -> info.loadLabel(pm).toString(), String::compareToIgnoreCase));
+            List<String> seen = new ArrayList<>();
+            for (ResolveInfo info : vlc) {
+                JSONObject entry = playerEntry(pm, info, true);
+                if (entry != null && addIfNew(result, entry, seen)) continue;
+            }
+            for (ResolveInfo info : others) {
+                JSONObject entry = playerEntry(pm, info, false);
+                if (entry != null && addIfNew(result, entry, seen)) continue;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "cannot query audio players", t);
+            return "[]";
+        }
+        return result.toString();
+    }
+
+    private JSONObject playerEntry(PackageManager pm, ResolveInfo info, boolean recommended) {
+        JSONObject out = new JSONObject();
+        try {
+            String pkg = info.activityInfo.packageName;
+            String label = info.loadLabel(pm).toString();
+            if (pkg == null || pkg.isEmpty()) return null;
+            out.put("packageName", pkg);
+            out.put("label", label == null ? pkg : label);
+            out.put("recommended", recommended);
+        } catch (Exception ignored) {
+            return null;
+        }
+        return out;
+    }
+
+    private boolean addIfNew(JSONArray result, JSONObject entry, List<String> seen) {
+        try {
+            String pkg = entry.optString("packageName", "");
+            if (pkg.isEmpty()) return false;
+            if (seen.contains(pkg)) return false;
+            seen.add(pkg);
+            result.put(entry);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** Returns installed book readers as JSON [{packageName, label}]. */
+    @JavascriptInterface
+    public String getInstalledBookReaders() {
+        JSONArray result = new JSONArray();
+        PackageManager pm = activity.getPackageManager();
+        try {
+            List<ResolveInfo> matches = new ArrayList<>();
+            addReaderMatches(pm, "application/epub+zip", matches);
+            addReaderMatches(pm, "application/x-fictionbook+xml", matches);
+            addReaderMatches(pm, "application/fb2+zip", matches);
+            addReaderMatches(pm, "application/pdf", matches);
+            addReaderMatches(pm, "text/plain", matches);
+            List<String> seen = new ArrayList<>();
+            for (ResolveInfo info : matches) {
+                if (info.activityInfo == null || info.activityInfo.packageName == null) continue;
+                if (info.activityInfo.packageName.equals(activity.getPackageName())) continue;
+                String pkg = info.activityInfo.packageName;
+                if (seen.contains(pkg)) continue;
+                seen.add(pkg);
+                JSONObject out = new JSONObject();
+                String label = info.loadLabel(pm).toString();
+                out.put("packageName", pkg);
+                out.put("label", label == null ? pkg : label);
+                result.put(out);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "cannot query book readers", t);
+            return "[]";
+        }
+        return result.toString();
+    }
+
+    private void addReaderMatches(PackageManager pm, String mimeType, List<ResolveInfo> out) {
+        try {
+            Intent query = new Intent(Intent.ACTION_VIEW);
+            query.setType(mimeType);
+            out.addAll(pm.queryIntentActivities(query, 0));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Opens an audiobook stream/file. Uses the chosen player or the system chooser. */
+    @JavascriptInterface
+    public void openAudio(String url, String packageName) {
+        if (url == null || url.isEmpty()) {
+            toast("Нет ссылки на аудио");
+            return;
+        }
+        try {
+            Uri uri = Uri.parse(url);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "audio/*");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startTargetActivity(intent, packageName, "Выберите аудиоплеер");
+        } catch (Exception err) {
+            toast("Не удалось открыть аудиоплеер");
+        }
+    }
+
+    /** Opens a book in the chosen reader or the system chooser. */
+    @JavascriptInterface
+    public void openBook(String urlOrPath, String mimeType, String packageName) {
+        if (urlOrPath == null || urlOrPath.isEmpty()) {
+            toast("Нет файла книги");
+            return;
+        }
+        try {
+            Uri uri;
+            String resolvedMime = mimeType == null || mimeType.isEmpty() ? mimeFor(urlOrPath) : mimeType;
+            if (urlOrPath.startsWith("content://") || urlOrPath.startsWith("file://")
+                    || urlOrPath.startsWith("http://") || urlOrPath.startsWith("https://")) {
+                uri = Uri.parse(urlOrPath);
+            } else {
+                File file = new File(urlOrPath);
+                if (!file.exists()) {
+                    toast("Файл книги не найден");
+                    return;
+                }
+                uri = FileProvider.getUriForFile(activity,
+                        activity.getPackageName() + ".files", file);
+            }
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, resolvedMime);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startTargetActivity(intent, packageName, "Открыть книгу");
+        } catch (Exception err) {
+            toast("Не удалось открыть книгу в другой программе");
+        }
+    }
+
+    private void startTargetActivity(Intent intent, String packageName, String chooserTitle) {
+        if (packageName != null && !packageName.isEmpty()) {
+            intent.setPackage(packageName);
+            if (intent.resolveActivity(activity.getPackageManager()) != null) {
+                activity.startActivity(intent);
+                return;
+            }
+        }
+        activity.startActivity(Intent.createChooser(intent, chooserTitle));
     }
 
     @JavascriptInterface
@@ -188,38 +361,6 @@ public class BookTorrBridge {
         } catch (Exception err) {
             toast("Не удалось сохранить полку");
             return "";
-        }
-    }
-
-    @JavascriptInterface
-    public void openBook(String path) {
-        try {
-            File file = new File(path);
-            if (!file.exists()) {
-                toast("Файл книги не найден");
-                return;
-            }
-            Uri uri = FileProvider.getUriForFile(activity,
-                    activity.getPackageName() + ".files", file);
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, mimeFor(file.getName()));
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            activity.startActivity(Intent.createChooser(intent, "Открыть книгу"));
-        } catch (Exception err) {
-            toast("Не удалось открыть книгу в другой программе");
-        }
-    }
-
-    @JavascriptInterface
-    public void openAudio(String url) {
-        try {
-            Uri uri = Uri.parse(url);
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, "audio/x-mpegurl");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            activity.startActivity(Intent.createChooser(intent, "Открыть аудио"));
-        } catch (Exception err) {
-            toast("Не удалось открыть аудиоплеер");
         }
     }
 

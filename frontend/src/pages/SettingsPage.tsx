@@ -1,4 +1,4 @@
-import React, {useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   Button,
   Card,
@@ -12,6 +12,7 @@ import {
   ArrowRight,
   ArrowRotateLeft,
   ArrowRotateRight,
+  BookOpen,
   CircleInfo,
   CircleXmark,
   CloudSlash,
@@ -23,6 +24,7 @@ import {
   LayoutList,
   Link,
   Lock,
+  MusicNote,
   Signal,
   Speedometer,
   Thunderbolt,
@@ -41,6 +43,22 @@ import {
 } from '../components/ui';
 
 const CACHE_PRESETS = [128, 256, 512, 1024, 2048];
+
+function safeReaderLabel(
+  readers: Array<{packageName?: string; label?: string}>,
+  pkg: string,
+): string {
+  const found = readers.find((r) => r && r.packageName === pkg);
+  return found && found.label ? found.label : pkg;
+}
+
+function safeAudioLabel(
+  players: Array<{packageName?: string; label?: string}>,
+  pkg: string,
+): string {
+  const found = players.find((p) => p && p.packageName === pkg);
+  return found && found.label ? found.label : pkg;
+}
 
 export function SettingsPage() {
   const app = useApp();
@@ -85,6 +103,61 @@ export function SettingsPage() {
   const [backupOpen, setBackupOpen] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
+
+  const [audioPlayers, setAudioPlayers] = useState<Array<{packageName: string; label: string; recommended?: boolean}>>([]);
+  const [bookReaders, setBookReaders] = useState<Array<{packageName: string; label: string}>>([]);
+  const [audioPlayerApp, setAudioPlayerApp] = useState(prefs.audio_player_app || '');
+  const [bookReaderApp, setBookReaderApp] = useState(prefs.book_reader_app || '');
+  const [internalNotifications, setInternalNotifications] = useState(prefs.internal_notifications !== false);
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    let cancelled = false;
+    const load = async () => {
+      let players: Array<{packageName: string; label: string; recommended?: boolean}> = [];
+      let readers: Array<{packageName: string; label: string}> = [];
+      try {
+        const playersRaw = await callBridge('getInstalledAudioPlayers');
+        const readersRaw = await callBridge('getInstalledBookReaders');
+        if (cancelled) return;
+        try {
+          const parsed = JSON.parse(playersRaw || '[]');
+          if (Array.isArray(parsed)) {
+            players = parsed.filter(
+              (p) => p && typeof p === 'object' && typeof p.packageName === 'string' && p.packageName !== '',
+            );
+          }
+        } catch (err) {
+          console.error(err);
+        }
+        try {
+          const parsed = JSON.parse(readersRaw || '[]');
+          if (Array.isArray(parsed)) {
+            readers = parsed.filter(
+              (r) => r && typeof r === 'object' && typeof r.packageName === 'string' && r.packageName !== '',
+            );
+          }
+        } catch (err) {
+          console.error(err);
+        }
+      } catch (err) {
+        console.error(err);
+      }
+      if (cancelled) return;
+      setAudioPlayers(players);
+      setBookReaders(readers);
+      if (prefs.audio_player_app && players.some((p) => p.packageName === prefs.audio_player_app)) {
+        setAudioPlayerApp(prefs.audio_player_app);
+      }
+      if (prefs.book_reader_app && readers.some((r) => r.packageName === prefs.book_reader_app)) {
+        setBookReaderApp(prefs.book_reader_app);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAndroid, prefs.audio_player_app, prefs.book_reader_app]);
 
   const networkEntries: Array<[string, string]> = [
     ['Компьютер', 'http://127.0.0.1:' + port],
@@ -152,6 +225,28 @@ export function SettingsPage() {
     : settings?.auth_enabled
       ? 'Включена · ' + (settings.auth_user || 'пользователь')
       : 'Отключена';
+
+  const readerOptions = [{value: '__ask__', content: 'Спрашивать каждый раз'}].concat(
+    bookReaders
+      .filter(
+        (r, i, arr) =>
+          r && typeof r.packageName === 'string' && r.packageName !== '' &&
+          arr.findIndex((x) => x.packageName === r.packageName) === i,
+      )
+      .map((r) => ({value: r.packageName, content: r.label || r.packageName})),
+  );
+  const audioOptions = [{value: '__ask__', content: 'Спрашивать каждый раз'}].concat(
+    audioPlayers
+      .filter(
+        (p, i, arr) =>
+          p && typeof p.packageName === 'string' && p.packageName !== '' &&
+          arr.findIndex((x) => x.packageName === p.packageName) === i,
+      )
+      .map((p) => ({
+        value: p.packageName,
+        content: p.recommended ? p.label + ' (рекомендуется)' : p.label || p.packageName,
+      })),
+  );
 
   return (
     <div className="bt-page">
@@ -311,15 +406,69 @@ export function SettingsPage() {
           }
         />
         {isAndroid ? (
-          <SettingRow
-            title="Выбор внешнего плеера или читалки"
-            subtitle="Удалить действие по умолчанию"
-            icon={<ArrowRotateLeft width={18} height={18} />}
-            onClick={() => {
-              callBridge('clearDefaultApps');
-              toast('Действие по умолчанию сброшено', 'success');
-            }}
-          />
+          <>
+            <SettingRow
+              title="Читалка по умолчанию"
+              subtitle={
+                bookReaderApp && bookReaderApp !== '__ask__'
+                  ? safeReaderLabel(bookReaders, bookReaderApp)
+                  : 'Спрашивать каждый раз'
+              }
+              icon={<BookOpen width={18} height={18} />}
+              control={
+                <Select
+                  value={[bookReaderApp && bookReaderApp !== '' ? bookReaderApp : '__ask__']}
+                  onUpdate={(value) => {
+                    const next = String(value[0] || '__ask__');
+                    const pkg = next === '__ask__' ? '' : next;
+                    setBookReaderApp(pkg);
+                    updatePrefs({book_reader_app: pkg});
+                  }}
+                  options={readerOptions}
+                  width={220}
+                  aria-label="Читалка по умолчанию"
+                />
+              }
+            />
+            <SettingRow
+              title="Аудиоплеер по умолчанию"
+              subtitle={
+                audioPlayerApp && audioPlayerApp !== '__ask__'
+                  ? safeAudioLabel(audioPlayers, audioPlayerApp)
+                  : 'Спрашивать каждый раз'
+              }
+              hint="Для аудиокниг рекомендуем VLC"
+              icon={<MusicNote width={18} height={18} />}
+              control={
+                <Select
+                  value={[audioPlayerApp && audioPlayerApp !== '' ? audioPlayerApp : '__ask__']}
+                  onUpdate={(value) => {
+                    const next = String(value[0] || '__ask__');
+                    const pkg = next === '__ask__' ? '' : next;
+                    setAudioPlayerApp(pkg);
+                    updatePrefs({audio_player_app: pkg});
+                  }}
+                  options={audioOptions}
+                  width={260}
+                  aria-label="Аудиоплеер по умолчанию"
+                />
+              }
+            />
+            <SettingRow
+              title="Внутренние уведомления"
+              subtitle="Тосты и подсказки внутри приложения"
+              icon={<Signal width={18} height={18} />}
+              control={
+                <Switch
+                  checked={internalNotifications !== false}
+                  onUpdate={(checked) => {
+                    setInternalNotifications(checked);
+                    updatePrefs({internal_notifications: checked});
+                  }}
+                />
+              }
+            />
+          </>
         ) : null}
         {isAndroid ? (
           <SettingRow

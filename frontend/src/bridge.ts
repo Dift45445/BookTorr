@@ -28,10 +28,12 @@ export interface BookTorrBridge {
   startLocalServer(): void;
   reconnect(): void;
   openBatterySettings(): void;
-  clearDefaultApps(): void;
+  openExternal(url: string): void;
+  getInstalledAudioPlayers(): string;
+  getInstalledBookReaders(): string;
+  openAudio(url: string, packageName: string): void;
+  openBook(urlOrPath: string, mimeType: string, packageName: string): void;
   saveShelfBackup(json: string): string;
-  openBook(path: string): void;
-  openAudio(url: string): void;
   toast(message: string): void;
 }
 

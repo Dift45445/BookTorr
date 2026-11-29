@@ -246,11 +246,11 @@ export function triggerDownload(url: string, filename?: string): void {
   link.remove();
 }
 
-export function openPlaylist(url: string): void {
+export function openPlaylist(url: string, packageName?: string): void {
   const api = bridge();
   if (api && typeof api.openAudio === 'function') {
     try {
-      api.openAudio(new URL(url, window.location.origin).href);
+      api.openAudio(new URL(url, window.location.origin).href, packageName || '');
       return;
     } catch (err) {
       console.error(err);
