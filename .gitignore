@@ -1,4 +1,4 @@
-# --- Go build output ---
+﻿# --- Go build output ---
 /booktorr
 /booktorr.exe
 *.test
@@ -53,3 +53,8 @@ Thumbs.db
 
 # --- logs ---
 *.log
+*.jks
+*.keystore
+keystore.properties
+android/keystore.properties
+

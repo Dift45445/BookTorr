@@ -492,7 +492,7 @@ export function SettingsPage() {
         <SettingRow
           title="Версия приложения и сетевые адреса"
           subtitle={
-            'BookTorr 1.0 · порт ' +
+            'BookTorr 1.0.2 · порт ' +
             port +
             (settings?.opds_only ? ' · только OPDS' : '')
           }
