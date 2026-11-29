@@ -1,0 +1,216 @@
+import React from 'react';
+import {Button, Card, Label, Text} from '@gravity-ui/uikit';
+import {ChevronRight, CircleCheck, CircleInfo, CircleXmark, Copy} from '@gravity-ui/icons';
+import {useApp} from '../app-context';
+
+export function PageHead({
+  title,
+  subtitle,
+  actions,
+}: {
+  title: string;
+  subtitle?: string;
+  actions?: React.ReactNode;
+}) {
+  return (
+    <div className="bt-page-head">
+      <div className="bt-page-head-main">
+        <Text as="h1" variant="header-2" className="bt-title">
+          {title}
+        </Text>
+        {subtitle ? (
+          <Text as="p" color="secondary" className="bt-subtitle">
+            {subtitle}
+          </Text>
+        ) : null}
+      </div>
+      {actions ? <div className="bt-head-actions">{actions}</div> : null}
+    </div>
+  );
+}
+
+export function EmptyState({
+  title,
+  children,
+}: {
+  title: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <Card view="outlined" className="bt-empty">
+      <Text variant="subheader-2">{title}</Text>
+      {children ? (
+        <Text as="p" color="secondary">
+          {children}
+        </Text>
+      ) : null}
+    </Card>
+  );
+}
+
+export function ConnectionBadge() {
+  const {connection, connectionError} = useApp();
+  if (connectionError) {
+    return (
+      <Label theme="danger" size="s" icon={<CircleXmark />}>
+        Нет связи
+      </Label>
+    );
+  }
+  if (connection === 'online') {
+    return (
+      <Label theme="success" size="s" icon={<CircleCheck />}>
+        Онлайн
+      </Label>
+    );
+  }
+  if (connection === 'remote') {
+    return (
+      <Label theme="info" size="s" icon={<CircleInfo />}>
+        Внешний сервер
+      </Label>
+    );
+  }
+  if (connection === 'offline') {
+    return (
+      <Label theme="danger" size="s" icon={<CircleXmark />}>
+        Нет связи
+      </Label>
+    );
+  }
+  return (
+    <Label theme="warning" size="s" icon={<CircleInfo />}>
+      Подключение…
+    </Label>
+  );
+}
+
+export function SettingRow({
+  title,
+  subtitle,
+  icon,
+  onClick,
+  control,
+}: {
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
+  icon?: React.ReactNode;
+  onClick?: () => void;
+  control?: React.ReactNode;
+}) {
+  const body = (
+    <div className="settings-row-inner">
+      {icon ? (
+        <span className="settings-row-icon" aria-hidden="true">
+          {icon}
+        </span>
+      ) : null}
+      <span className="settings-row-main">
+        <span className="settings-row-text">
+          <span className="settings-row-title">{title}</span>
+          {subtitle ? (
+            <span className="settings-row-sub">{subtitle}</span>
+          ) : null}
+        </span>
+      </span>
+      {control ? (
+        <span className="settings-row-control">{control}</span>
+      ) : onClick ? (
+        <span className="settings-row-chevron">
+          <ChevronRight width={16} height={16} />
+        </span>
+      ) : null}
+    </div>
+  );
+  if (onClick) {
+    return (
+      <div
+        className="settings-row settings-row--clickable"
+        role="button"
+        tabIndex={0}
+        onClick={onClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onClick();
+          }
+        }}
+      >
+        {body}
+      </div>
+    );
+  }
+  return <div className="settings-row">{body}</div>;
+}
+
+export function SettingsSection({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="settings-section">
+      <Text as="h2" variant="subheader-1" color="secondary" className="settings-section-title">
+        {title}
+      </Text>
+      <Card view="outlined" className="settings-group">
+        {children}
+      </Card>
+    </section>
+  );
+}
+
+export function AddressRows({
+  entries,
+}: {
+  entries: Array<[string, string]>;
+}) {
+  const {toast} = useApp();
+  if (!entries.length) {
+    return (
+      <Text as="p" color="secondary" className="bt-dialog-note">
+        Сетевые адреса не найдены. Проверьте подключение к сети.
+      </Text>
+    );
+  }
+  return (
+    <div className="bt-network-list">
+      {entries.map(([label, url]) => (
+        <div className="bt-network-row" key={label + url}>
+          <Text color="secondary" className="bt-network-label">
+            {label}
+          </Text>
+          <Text as="code" variant="code-1" className="bt-network-code">
+            {url}
+          </Text>
+          <Button
+            view="flat"
+            size="s"
+            onClick={() => {
+              void navigator.clipboard
+                .writeText(url)
+                .then(() => toast('Адрес скопирован', 'success'))
+                .catch(() => toast('Не удалось скопировать адрес', 'danger'));
+            }}
+          >
+            <Button.Icon>
+              <Copy />
+            </Button.Icon>
+            Копировать
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ErrorNote({text}: {text: string}) {
+  if (!text) return null;
+  return (
+    <Card view="outlined" theme="danger" className="bt-error-note">
+      <Text color="danger">{text}</Text>
+    </Card>
+  );
+}

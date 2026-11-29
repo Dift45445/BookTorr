@@ -1,0 +1,33 @@
+/* BookTorr semantic theme tokens - 3-color palette, no emoji, no Apple/iOS/forced-dark.
+   Imported AFTER @gravity-ui/uikit/styles and BEFORE app.css. */
+
+.g-root_theme_light {
+  --g-color-base-background: #FFFFFF;
+
+  --g-color-base-brand: #1E4ED8;
+  --g-color-base-brand-hover: #1840B8;
+
+  --g-color-base-selection: rgba(18, 153, 199, 0.10);
+  --g-color-base-selection-hover: rgba(18, 153, 199, 0.18);
+
+  --g-color-line-brand: #1E4ED8;
+  --g-color-line-focus: #1299C7;
+  --g-color-line-generic: rgba(18, 153, 199, 0.22);
+
+  --g-color-text-primary: #0F214D;
+  --g-color-text-secondary: #4A6896;
+
+  --g-color-text-brand: #1E4ED8;
+  --g-color-text-brand-heavy: #1E4ED8;
+  --g-color-text-brand-contrast: #FFFFFF;
+
+  --g-color-text-link: #1299C7;
+  --g-color-text-link-hover: #1E4ED8;
+
+  --g-color-base-positive-heavy: #18BC8E;
+  --g-color-base-positive-light: #E7F9F3;
+  --g-color-text-positive: #0F7B5C;
+
+  --g-color-base-info-light: #E8F7FC;
+  --g-color-text-info: #0E779C;
+}

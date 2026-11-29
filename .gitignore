@@ -1,0 +1,55 @@
+# --- Go build output ---
+/booktorr
+/booktorr.exe
+*.test
+*.out
+
+# --- release binaries go to GitHub Releases, not git history ---
+/dist/
+/dist/data/
+
+# --- runtime data ---
+/data/
+/my_books/
+/covers/
+/logs/
+*.db
+*.db-*
+*.db-shm
+*.db-wal
+*.bolt.db
+*.sqlite
+*.sqlite3
+*.torrent
+
+# --- secrets / env ---
+.env*
+
+# --- agent / editor state (never publish) ---
+.agents/
+.opencode/
+opencode.json
+
+# --- frontend vendored/cached trees ---
+frontend/node_modules/
+frontend/dist/
+
+# --- Android ---
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+*.aab
+*.iml
+.idea/
+
+# --- editors / OS ---
+.vscode/
+.DS_Store
+Thumbs.db
+*~
+*.swp
+
+# --- logs ---
+*.log

@@ -1,0 +1,66 @@
+<div align="center">
+
+<img src="web/static/logo.png" alt="BookTorr Logo" width="96" height="96" />
+
+# BookTorr
+
+Self-hosted library for e-books and audiobooks over torrents
+
+Go (SQLite FTS5) · React & Gravity UI · OPDS · MCP · Android APK
+
+[![Release](https://img.shields.io/github/v/release/Dift45445/BookTorr?style=flat-square&color=1E4ED8)](https://github.com/Dift45445/BookTorr/releases/latest)
+[![License](https://img.shields.io/badge/license-AGPLv3-18BC8E?style=flat-square)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-SQLite%20FTS5-1299C7?style=flat-square)](https://go.dev/)
+<a href="https://github.com/gravity-ui"><img src="https://img.shields.io/badge/UI-Gravity%20UI-1E4ED8?style=flat-square" alt="Gravity UI" /></a>
+<a href="https://t.me/booktorrent"><img src="https://img.shields.io/badge/Telegram-@booktorrent-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram" /></a>
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android-4A6896?style=flat-square)](https://github.com/Dift45445/BookTorr)
+
+<a href="README.md">Русский</a> · <strong>English</strong>
+
+</div>
+
+## Features
+
+- **Catalog & Fast Search** — works with torrent releases, FB2/EPUB files, and INPX indexes. Full-text search (SQLite FTS5) finds books by title, author, series, genre, or text.
+- **Audiobooks** — stream audio directly from torrents and local folders without downloading the entire archive first.
+- **My Shelf** — favorites, favorite authors, and reading progress. Covers are extracted locally on demand and cached with zero background overhead.
+- **OPDS Catalog** — built-in `/opds` endpoint for e-readers and reading apps (KOReader, Cool Reader, FBReader, etc.).
+- **MCP Server for AI Agents** — read-only library access via HTTP SSE (`/api/mcp`) or stdio (`booktorr -mcp`) for searching, browsing, inspecting metadata/TOC, and reading chapters. A setup guide is downloadable from the web UI and included in [`MCP_GUIDE.md`](MCP_GUIDE.md).
+- **Adaptive UI** — clean interface built with React and Gravity UI for desktop and mobile, with automatic E-Ink display optimization.
+
+## Quick Start
+
+Get the artifacts from [Releases](https://github.com/Dift45445/BookTorr/releases/latest):
+
+| Platform | File |
+|---|---|
+| Windows | `booktorr.exe` |
+| Linux amd64 | `booktorr-linux-amd64` |
+| Linux arm64 | `booktorr-linux-arm64` |
+| Linux armv7 (Pi) | `booktorr-linux-armv7` |
+| Android | `booktorr.apk` |
+
+```bash
+booktorr.exe -dir C:\data\booktorr -http :8090      # Windows
+./booktorr-linux-amd64 -dir /opt/booktorr/data -http :8090   # Linux
+```
+
+Open `http://localhost:8090` — catalog, shelf and OPDS are ready. The Android APK ships with the Go server embedded, so the phone becomes a standalone library.
+
+## Build from Source
+
+```bash
+# 1) frontend: Vite -> web/static (embedded into the binary via go:embed)
+cd frontend && npm ci && npm run build && cd ..
+
+# 2) server
+go build -tags fts5 -trimpath -ldflags "-s -w" -o dist/booktorr ./cmd/booktorr
+```
+
+- Android APK: `powershell -File scripts/build-apk.ps1` (needs `$env:ANDROID_HOME` and `$env:JAVA_HOME`, JDK 17).
+- Linux binaries: `powershell -File scripts/build-linux.ps1` / `scripts/build-linux.sh`.
+- All builds: `scripts/build-all.bat` (`%GOEXE%`, fallback `go`).
+
+## License
+
+GNU AGPLv3 — see [`LICENSE`](LICENSE).

@@ -1,0 +1,55 @@
+name: android-apk
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "cmd/**"
+      - "internal/**"
+      - "web/**"
+      - "android/**"
+      - "scripts/build-apk.ps1"
+      - ".github/workflows/android-apk.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "7.5.1"
+
+      - name: Build Go native server
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          GOOS=android GOARCH=arm64 CGO_ENABLED=0 \
+            go build -tags fts5 -trimpath -ldflags "-s -w -checklinkname=0" \
+            -o android/app/src/main/jniLibs/arm64-v8a/libbooktorr.so ./cmd/booktorr
+
+      - name: Build debug APK
+        run: |
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
+          gradle -p android assembleDebug --no-daemon
+
+      - name: Publish APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/booktorr.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: booktorr-apk
+          path: dist/booktorr.apk
