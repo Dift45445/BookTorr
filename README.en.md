@@ -4,7 +4,9 @@
 
 # BookTorr
 
-Self-hosted library for e-books and audiobooks over torrents
+BookTorr — self-hosted platform that turns e-book and audiobook torrents into a ready-to-use local library — serving added torrent libraries over OPDS, selective book extraction from large archives without full downloads, on-the-fly audiobook streaming, headless mode, MCP support, cross-platform builds for Windows, Linux, and Android.
+
+Simply add a .torrent file of any book library or collection — BookTorr indexes its contents and immediately serves it over OPDS, a web catalog, and MCP. Individual books are fetched on demand straight into e-readers and reading apps without downloading the whole torrent, while audiobooks stream directly to preferred external media players. Running fully locally with no third-party servers, it enables AI-agent automation and deploys across devices — from smartphones and desktops to x64 and ARM home servers.
 
 Go (SQLite FTS5) · React & Gravity UI · OPDS · MCP · Android APK
 
