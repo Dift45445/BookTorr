@@ -43,11 +43,37 @@ BookTorr — self-hosted платформа, превращающая .torrent-�
 | Android | `booktorr.apk` |
 
 ```bash
-booktorr.exe -dir C:\data\booktorr -http :8090      # Windows
-./booktorr-linux-amd64 -dir /opt/booktorr/data -http :8090   # Linux
+booktorr.exe -dir C:\data\booktorr -port 8090      # Windows
+./booktorr-linux-amd64 -dir /opt/booktorr/data -port 8090   # Linux
 ```
 
 Откройте `http://localhost:8090` — каталог, полка и OPDS готовы. Android APK идёт со встроенным Go-сервером, телефон становится самостоятельной библиотекой.
+
+## Флаги запуска
+
+| Флаг | По умолчанию | Описание |
+| --- | --- | --- |
+| `-port` | `8090` | HTTP-порт Web UI и API |
+| `-host` | `0.0.0.0` | Интерфейс HTTP-сервера (доступен с телефона и читалки в LAN) |
+| `-addr` | — | Адрес `host:port` целиком; перекрывает `-host`/`-port` |
+| `-dir` | `./data` | Каталог данных (БД, кэш, полка, индексы) |
+| `-bt-port` | `42069` | Порт BitTorrent; `0` — случайный |
+| `-upnp` | `false` | Пробовать UPnP/NAT-PMP-проброс порта (многие роутеры отвечают ошибкой) |
+| `-open-browser` | `true` | Открывать браузер при старте |
+| `-opds-only` | `false` | Только OPDS-каталог без Web UI (headless; также `BOOKTORR_OPDS_ONLY=1`) |
+| `-cache-mb` | `0` | Лимит кэша торрентов в МБ; `0` — оставить сохранённое значение |
+| `-auth` | — | Basic Auth как `user:pass`; `off` — выключить |
+| `-update-url` | GitHub Releases `latest.json` | Источник манифеста обновлений; можно указать зеркало |
+| `-mcp` | `false` | Запустить read-only MCP-сервер в режиме stdio (без HTTP) |
+
+Примеры:
+
+```bash
+./booktorr -port 9090 -dir /mnt/books/booktorr -open-browser=false
+./booktorr -host 127.0.0.1          # доступ только с этого компьютера
+./booktorr -addr 0.0.0.0:8090 -auth reader:secret
+./booktorr -opds-only -addr 0.0.0.0:8090   # только OPDS для читалки
+```
 
 ## Сборка из исходников
 

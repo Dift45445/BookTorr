@@ -43,11 +43,37 @@ Get the artifacts from [Releases](https://github.com/Dift45445/BookTorr/releases
 | Android | `booktorr.apk` |
 
 ```bash
-booktorr.exe -dir C:\data\booktorr -http :8090      # Windows
-./booktorr-linux-amd64 -dir /opt/booktorr/data -http :8090   # Linux
+booktorr.exe -dir C:\data\booktorr -port 8090      # Windows
+./booktorr-linux-amd64 -dir /opt/booktorr/data -port 8090   # Linux
 ```
 
 Open `http://localhost:8090` — catalog, shelf and OPDS are ready. The Android APK ships with the Go server embedded, so the phone becomes a standalone library.
+
+## Command-line flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-port` | `8090` | HTTP port for Web UI and API |
+| `-host` | `0.0.0.0` | HTTP server interface (accessible from phone and e-reader on LAN) |
+| `-addr` | — | Full `host:port` address; overrides `-host`/`-port` |
+| `-dir` | `./data` | Data directory (database, cache, shelf, indexes) |
+| `-bt-port` | `42069` | BitTorrent port; `0` — random |
+| `-upnp` | `false` | Try UPnP/NAT-PMP port mapping (many routers respond with an error) |
+| `-open-browser` | `true` | Open browser on start |
+| `-opds-only` | `false` | OPDS catalog only without Web UI (headless; also `BOOKTORR_OPDS_ONLY=1`) |
+| `-cache-mb` | `0` | Torrent cache limit in MB; `0` — keep saved value |
+| `-auth` | — | Basic Auth as `user:pass`; `off` — disable |
+| `-update-url` | GitHub Releases `latest.json` | Update manifest source; a mirror can be specified |
+| `-mcp` | `false` | Run read-only MCP server over stdio (no HTTP) |
+
+Examples:
+
+```bash
+./booktorr -port 9090 -dir /mnt/books/booktorr -open-browser=false
+./booktorr -host 127.0.0.1          # access only from this computer
+./booktorr -addr 0.0.0.0:8090 -auth reader:secret
+./booktorr -opds-only -addr 0.0.0.0:8090   # OPDS only for e-readers
+```
 
 ## Build from Source
 
