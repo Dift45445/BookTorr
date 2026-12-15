@@ -7,7 +7,7 @@
 Go (SQLite FTS5) · React & Gravity UI · OPDS · MCP · Android APK
 
 [![Release](https://img.shields.io/github/v/release/Dift45445/BookTorr?style=flat-square&color=1E4ED8)](https://github.com/Dift45445/BookTorr/releases/latest)
-[![License](https://img.shields.io/badge/license-AGPLv3-18BC8E?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-18BC8E?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-SQLite%20FTS5-1299C7?style=flat-square)](https://go.dev/)
 <a href="https://github.com/gravity-ui"><img src="https://img.shields.io/badge/UI-Gravity%20UI-1E4ED8?style=flat-square" alt="Gravity UI" /></a>
 <a href="https://t.me/booktorrent"><img src="https://img.shields.io/badge/Telegram-@booktorrent-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram" /></a>
@@ -23,12 +23,15 @@ Simply add a .torrent file of any book library or collection — BookTorr indexe
 
 ## Features
 
-- **Catalog & Fast Search** — works with torrent releases, FB2/EPUB files, and INPX indexes. Full-text search (SQLite FTS5) finds books by title, author, series, genre, or text.
+- **Catalog & Fast Search** — works with torrent releases, FB2/EPUB files, and INPX indexes. Full-text search (SQLite FTS5) with filters by genre, language, year, format and rating, saved presets and shareable search URLs; series collections with cards.
+- **Collections & Cycles** — series collections in the catalog, fetching missing books in a cycle, separating translations and editions, and a single "Add collection" action that also creates a shelf collection.
+- **My Shelf** — search across books, annotations and notes, grid/list views, sorting, grouping and long-press drag ordering, regular and smart collections, detailed book cards, and LiveLib CSV import.
 - **Audiobooks** — stream audio directly from torrents and local folders without downloading the entire archive first.
-- **My Shelf** — favorites, favorite authors, and reading progress. Covers are extracted locally on demand and cached with zero background overhead.
 - **OPDS Catalog** — built-in `/opds` endpoint for e-readers and reading apps (KOReader, Cool Reader, FBReader, etc.).
 - **MCP Server for AI Agents** — read-only library access via HTTP SSE (`/api/mcp`) or stdio (`booktorr -mcp`) for searching, browsing, inspecting metadata/TOC, and reading chapters. A setup guide is downloadable from the web UI and included in [`MCP_GUIDE.md`](MCP_GUIDE.md).
+- **App Updates** — check GitHub Releases, view release notes and install only with user confirmation; books, database, cache and settings are preserved.
 - **Adaptive UI** — clean interface built with React and Gravity UI for desktop and mobile, with automatic E-Ink display optimization.
+- **Android** — standalone app with the Go server embedded: the local server runs only while the app is open by default, background mode is optional, and downloaded books are kept in `Downloads/BookTorr`.
 
 ## Quick Start
 
@@ -40,6 +43,7 @@ Get the artifacts from [Releases](https://github.com/Dift45445/BookTorr/releases
 | Linux amd64 | `booktorr-linux-amd64` |
 | Linux arm64 | `booktorr-linux-arm64` |
 | Linux armv7 (Pi) | `booktorr-linux-armv7` |
+| Linux arm (ARMv6) | `booktorr-linux-arm` |
 | Android | `booktorr.apk` |
 
 ```bash
@@ -57,8 +61,10 @@ Open `http://localhost:8090` — catalog, shelf and OPDS are ready. The Android 
 | `-host` | `0.0.0.0` | HTTP server interface (accessible from phone and e-reader on LAN) |
 | `-addr` | — | Full `host:port` address; overrides `-host`/`-port` |
 | `-dir` | `./data` | Data directory (database, cache, shelf, indexes) |
+| `-cache-dir` | — | Separate torrent cache directory (default `<dir>/torrent_cache`) |
 | `-bt-port` | `42069` | BitTorrent port; `0` — random |
 | `-upnp` | `false` | Try UPnP/NAT-PMP port mapping (many routers respond with an error) |
+| `-upload-limit` | `0` | Max upload/seeding rate in KiB/s; `0` — unlimited |
 | `-open-browser` | `true` | Open browser on start |
 | `-opds-only` | `false` | OPDS catalog only without Web UI (headless; also `BOOKTORR_OPDS_ONLY=1`) |
 | `-cache-mb` | `0` | Torrent cache limit in MB; `0` — keep saved value |
@@ -77,6 +83,8 @@ Examples:
 
 ## Build from Source
 
+Requires Go 1.25+ and Node.js to build the frontend.
+
 ```bash
 # 1) frontend: Vite -> web/static (embedded into the binary via go:embed)
 cd frontend && npm ci && npm run build && cd ..
@@ -85,10 +93,11 @@ cd frontend && npm ci && npm run build && cd ..
 go build -tags fts5 -trimpath -ldflags "-s -w" -o dist/booktorr ./cmd/booktorr
 ```
 
-- Android APK: `powershell -File scripts/build-apk.ps1` (needs `$env:ANDROID_HOME` and `$env:JAVA_HOME`, JDK 17).
+- Full release build: `powershell -File scripts/build-release.ps1` (Windows, Linux, signed Android APK, SHA-256; pass `-Offline` to work without network).
+- Android APK: `powershell -File scripts/build-apk.ps1` (needs `$env:ANDROID_HOME` and `$env:JAVA_HOME`, JDK 17; uses the release keystore when `android/keystore.properties` exists).
 - Linux binaries: `powershell -File scripts/build-linux.ps1` / `scripts/build-linux.sh`.
-- All builds: `scripts/build-all.bat` (`%GOEXE%`, fallback `go`).
+- Quick Go binaries build: `scripts/build-all.bat` (uses `%GOEXE%` or `go` from PATH).
 
 ## License
 
-GNU AGPLv3 — see [`LICENSE`](LICENSE).
+MIT — see [`LICENSE`](LICENSE).

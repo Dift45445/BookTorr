@@ -21,7 +21,8 @@ if (-not $go) {
     $candidates = @(
         (Join-Path $env:ProgramFiles "Go\bin\go.exe"),
         "C:\Go\bin\go.exe",
-        (Join-Path $env:USERPROFILE "go\bin\go.exe")
+        (Join-Path $env:USERPROFILE "go\bin\go.exe"),
+        (Join-Path $env:USERPROFILE "go_sdk\go\bin\go.exe")
     )
     foreach ($candidate in $candidates) {
         if (Test-Path $candidate) {

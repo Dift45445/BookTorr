@@ -24,7 +24,7 @@ function Find-Go {
     if ($cmd) { return $cmd.Source }
     foreach ($candidate in @(
         (Join-Path $env:USERPROFILE "go_sdk\go\bin\go.exe"),
-        "C:\Users\sofya\go_sdk\go\bin\go.exe",
+        (Join-Path $env:USERPROFILE "go\bin\go.exe"),
         "C:\Program Files\Go\bin\go.exe",
         "C:\Go\bin\go.exe"
     )) {

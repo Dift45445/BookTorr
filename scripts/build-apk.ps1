@@ -16,13 +16,13 @@ Write-Host "  project: $root"
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
     $goSdkBin = Join-Path $env:USERPROFILE "go_sdk\go\bin"
     if (-not (Test-Path (Join-Path $goSdkBin "go.exe"))) {
-        $goSdkBin = "C:\Users\sofya\go_sdk\go\bin"
+        $goSdkBin = Join-Path $env:USERPROFILE "go\bin"
     }
     if (Test-Path (Join-Path $goSdkBin "go.exe")) {
         $env:PATH = "$goSdkBin;$env:PATH"
         Write-Host "  go:      added $goSdkBin to PATH"
     } else {
-        throw "go not found in PATH and C:\Users\sofya\go_sdk\go\bin\go.exe is missing."
+        throw "go not found in PATH and $goSdkBin\go.exe is missing."
     }
 }
 
