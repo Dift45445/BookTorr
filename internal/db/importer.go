@@ -40,6 +40,12 @@ type pendingBook struct {
 type pendingSource struct {
 	bookID      int64
 	bookKey     int64
+	bookHash    string
+	title       string
+	series      string
+	seriesNo    int
+	lang        string
+	editionKey  string
 	archiveName string
 	fileName    string
 	ext         string
@@ -73,15 +79,20 @@ type bookRow struct {
 }
 
 type sourceRow struct {
-	BookID  int64  `json:"b"`
-	BookKey int64  `json:"k"`
-	Archive string `json:"a"`
-	File    string `json:"f"`
-	Ext     string `json:"e"`
-	Size    int64  `json:"s"`
-	LibID   string `json:"i"`
-	LibRate int    `json:"r"`
-	Date    string `json:"d"`
+	BookID     int64  `json:"b"`
+	BookKey    int64  `json:"k"`
+	Archive    string `json:"a"`
+	File       string `json:"f"`
+	Ext        string `json:"e"`
+	Size       int64  `json:"s"`
+	LibID      string `json:"i"`
+	LibRate    int    `json:"r"`
+	Date       string `json:"d"`
+	Title      string `json:"t"`
+	Series     string `json:"se"`
+	SerNo      int    `json:"n"`
+	Lang       string `json:"l"`
+	EditionKey string `json:"ek"`
 }
 
 type seriesRow struct {
@@ -163,7 +174,10 @@ func (imp *BookImporter) prepareTempTables() error {
 			book_id INTEGER NOT NULL, book_key INTEGER NOT NULL,
 			archive_name TEXT NOT NULL, file_name TEXT NOT NULL,
 			ext TEXT NOT NULL, file_size INTEGER NOT NULL, lib_id TEXT NOT NULL,
-			lib_rate INTEGER NOT NULL, date_added TEXT NOT NULL)`,
+			lib_rate INTEGER NOT NULL, date_added TEXT NOT NULL,
+			title TEXT NOT NULL DEFAULT '', series TEXT NOT NULL DEFAULT '',
+			ser_no INTEGER NOT NULL DEFAULT 0, lang TEXT NOT NULL DEFAULT '',
+			edition_key TEXT NOT NULL DEFAULT '')`,
 		`CREATE TEMP TABLE booktorr_imp_series(
 			book_id INTEGER NOT NULL, book_key INTEGER NOT NULL,
 			series TEXT NOT NULL, ser_no INTEGER NOT NULL)`,
@@ -197,7 +211,7 @@ func (imp *BookImporter) Add(books []BookInsert) error {
 	for _, b := range books {
 		hash := b.DedupHash
 		if hash == "" {
-			hash = DedupHash(b.Title, b.Authors, b.Series, b.SeriesNo, b.Lang, normalizeExt(b.Ext))
+			hash = DedupHash(b.Title, b.Authors, b.Series, b.SeriesNo, b.Lang)
 		}
 
 		id, ok := imp.bookIDs[hash]
@@ -216,9 +230,17 @@ func (imp *BookImporter) Add(books []BookInsert) error {
 			bookKey = -id - 1
 		}
 
+		series := strings.TrimSpace(b.Series)
+		lang := strings.ToLower(strings.TrimSpace(b.Lang))
 		imp.sources = append(imp.sources, pendingSource{
 			bookID:      bookID,
 			bookKey:     bookKey,
+			bookHash:    hash,
+			title:       b.Title,
+			series:      series,
+			seriesNo:    b.SeriesNo,
+			lang:        lang,
+			editionKey:  EditionKey(hash, lang, series),
 			archiveName: b.ArchiveName,
 			fileName:    b.FileName,
 			ext:         normalizeExt(b.Ext),
@@ -314,6 +336,10 @@ func (imp *BookImporter) Finalize() error {
 			imp.rollback()
 			return err
 		}
+		if err := imp.mergeEditions(tx); err != nil {
+			imp.rollback()
+			return err
+		}
 		if err := imp.mergeSources(tx); err != nil {
 			imp.rollback()
 			return err
@@ -405,18 +431,24 @@ func (imp *BookImporter) stageSources(tx *sql.Tx) error {
 			BookID: s.bookID, BookKey: s.bookKey, Archive: s.archiveName,
 			File: s.fileName, Ext: s.ext, Size: s.fileSize,
 			LibID: s.libID, LibRate: s.libRate, Date: s.date,
+			Title: s.title, Series: s.series, SerNo: s.seriesNo,
+			Lang: s.lang, EditionKey: s.editionKey,
 		}
 	}
 	data, err := json.Marshal(rows)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO temp.booktorr_imp_sources(book_id,book_key,archive_name,file_name,ext,file_size,lib_id,lib_rate,date_added)
+	_, err = tx.Exec(`INSERT INTO temp.booktorr_imp_sources(
+			book_id,book_key,archive_name,file_name,ext,file_size,lib_id,lib_rate,date_added,
+			title,series,ser_no,lang,edition_key)
 		SELECT json_extract(value,'$.b'),json_extract(value,'$.k'),
 			json_extract(value,'$.a'),json_extract(value,'$.f'),
 			json_extract(value,'$.e'),json_extract(value,'$.s'),
 			json_extract(value,'$.i'),json_extract(value,'$.r'),
-			json_extract(value,'$.d')
+			json_extract(value,'$.d'),json_extract(value,'$.t'),
+			json_extract(value,'$.se'),json_extract(value,'$.n'),
+			json_extract(value,'$.l'),json_extract(value,'$.ek')
 		FROM json_each(?)`, string(data))
 	return err
 }
@@ -466,6 +498,7 @@ func (imp *BookImporter) dropBulkIndexes(tx *sql.Tx) error {
 		`DROP INDEX IF EXISTS idx_sources_torrent`,
 		`DROP INDEX IF EXISTS idx_sources_archive`,
 		`DROP INDEX IF EXISTS idx_book_sources_torrent_book`,
+		`DROP INDEX IF EXISTS idx_sources_edition`,
 		`DROP INDEX IF EXISTS idx_book_series_series`,
 		`DROP INDEX IF EXISTS idx_book_genres_genre`,
 	} {
@@ -484,6 +517,7 @@ func (imp *BookImporter) createBulkIndexes(tx *sql.Tx) error {
 		`CREATE INDEX IF NOT EXISTS idx_sources_torrent ON book_sources(torrent_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_sources_archive ON book_sources(archive_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_book_sources_torrent_book ON book_sources(torrent_id, book_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_sources_edition ON book_sources(edition_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_book_series_series ON book_series(series_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_book_genres_genre ON book_genres(genre_id)`,
 	} {
@@ -561,13 +595,49 @@ func (imp *BookImporter) mergeGenres(tx *sql.Tx) error {
 	return err
 }
 
+func (imp *BookImporter) mergeEditions(tx *sql.Tx) error {
+	_, err := tx.Exec(`INSERT OR IGNORE INTO editions(
+			book_id,series_id,ser_no,lang,title,edition_key)
+		SELECT s.book_id, sd.id, MAX(s.ser_no), MAX(s.lang), MAX(s.title), s.edition_key
+		FROM temp.booktorr_imp_sources s
+		LEFT JOIN series_dict sd ON s.series<>'' AND sd.name=s.series
+		WHERE s.book_id>0 AND s.edition_key<>''
+		GROUP BY s.edition_key`)
+	return err
+}
+
 func (imp *BookImporter) mergeSources(tx *sql.Tx) error {
 	_, err := tx.Exec(`INSERT OR IGNORE INTO book_sources(
-			book_id,torrent_id,archive_id,file_name,ext,file_size,lib_id,lib_rate,date_added)
-		SELECT s.book_id,?,a.id,s.file_name,s.ext,s.file_size,s.lib_id,s.lib_rate,s.date_added
+			book_id,torrent_id,archive_id,file_name,ext,file_size,lib_id,lib_rate,date_added,edition_id)
+		SELECT s.book_id,?,a.id,s.file_name,s.ext,s.file_size,s.lib_id,s.lib_rate,s.date_added,e.id
 		FROM temp.booktorr_imp_sources s
-		LEFT JOIN archives a ON a.torrent_id=? AND a.name=s.archive_name`,
+		LEFT JOIN archives a ON a.torrent_id=? AND a.name=s.archive_name
+		LEFT JOIN editions e ON e.edition_key=s.edition_key`,
 		imp.torrentID, imp.torrentID)
+	if err != nil {
+		return err
+	}
+	// A source may already exist from an earlier import. Fill its edition link
+	// now that the edition rows are known. lib_id is scoped by torrent, so use
+	// the torrent id in both the source temp join and the target filter.
+	_, err = tx.Exec(`UPDATE book_sources SET edition_id=(
+			SELECT e.id FROM temp.booktorr_imp_sources s
+			JOIN editions e ON e.edition_key=s.edition_key
+			WHERE s.book_id=book_sources.book_id
+			  AND s.lib_id<>'' AND s.lib_id=book_sources.lib_id
+			LIMIT 1)
+		WHERE torrent_id=? AND edition_id IS NULL`, imp.torrentID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE book_sources SET edition_id=(
+			SELECT e.id FROM temp.booktorr_imp_sources s
+			JOIN editions e ON e.edition_key=s.edition_key
+			WHERE s.book_id=book_sources.book_id
+			  AND s.file_name=book_sources.file_name
+			  AND s.ext=book_sources.ext
+			LIMIT 1)
+		WHERE torrent_id=? AND edition_id IS NULL`, imp.torrentID)
 	return err
 }
 
@@ -589,4 +659,11 @@ func (imp *BookImporter) mergeBookGenres(tx *sql.Tx) error {
 
 func normalizeExt(ext string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), "."))
+}
+
+// EditionKey is the cross-torrent identity of one edition. The work hash is
+// stable across imports; language and series distinguish translations and
+// publisher variants without involving a database id or a torrent id.
+func EditionKey(workHash, lang, series string) string {
+	return workHash + "|" + NormalizeText(lang) + "|" + NormalizeText(series)
 }

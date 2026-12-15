@@ -266,7 +266,7 @@ func TestOPDSAndHeadlessMode(t *testing.T) {
 	}
 	defer database.Close()
 
-	torrentID, err := database.InsertTorrent("0123456789abcdef0123456789abcdef01234567", "opds-test")
+	torrentID, err := database.InsertTorrent("0123456789abcdef0123456789abcdef01234567", "opds-test", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func TestDeduplicationMerge(t *testing.T) {
 	}
 	defer database.Close()
 
-	torrentID, err := database.InsertTorrent("abcdefabcdefabcdefabcdefabcdefabcdefabcd", "dedup-test")
+	torrentID, err := database.InsertTorrent("abcdefabcdefabcdefabcdefabcdefabcdefabcd", "dedup-test", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +473,7 @@ func TestDeduplicationMerge(t *testing.T) {
 	}
 
 	firstID := insertBook("old-first", "Дубликат", "Иванов, Иван", "ru", "fb2", "first.fb2", 100)
-	secondID := insertBook("old-second", "ДУБЛИКАТ", "Иванов, Пётр", "RU", "FB2", "second.fb2", 200)
+	secondID := insertBook("old-second", "ДУБЛИКАТ", "Иван Иванов", "RU", "FB2", "second.fb2", 200)
 	if firstID >= secondID {
 		t.Fatalf("expected first id < second id, got %d/%d", firstID, secondID)
 	}
@@ -509,7 +509,7 @@ func TestDeduplicationMerge(t *testing.T) {
 		}
 	}
 
-	wantHash := db.DedupHash("Дубликат", "Иванов, Иван", "Серия", 1, "ru", "fb2")
+	wantHash := db.DedupHash("Дубликат", "Иванов, Иван", "Серия", 1, "ru")
 	if err := database.Vacuum(); err != nil {
 		t.Fatalf("vacuum: %v", err)
 	}

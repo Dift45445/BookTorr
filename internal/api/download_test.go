@@ -19,7 +19,7 @@ func TestDownloadRejectsEPUBForNonFB2(t *testing.T) {
 	}
 	defer database.Close()
 
-	torrentID, err := database.InsertTorrent("dddddddddddddddddddddddddddddddddddddddd", "magnet:?xt=urn:btih:dddd")
+	torrentID, err := database.InsertTorrent("dddddddddddddddddddddddddddddddddddddddd", "magnet:?xt=urn:btih:dddd", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

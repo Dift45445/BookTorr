@@ -1,12 +1,20 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
-import {ThemeProvider, Toaster, ToasterComponent, ToasterProvider} from '@gravity-ui/uikit';
+import {
+  ThemeProvider,
+  Toaster,
+  ToasterComponent,
+  ToasterProvider,
+  configure,
+} from '@gravity-ui/uikit';
 import '@gravity-ui/uikit/styles/fonts.css';
 import '@gravity-ui/uikit/styles/styles.css';
 import './styles/theme.css';
 import './styles/app.css';
 import {AppProvider} from './app-context';
 import {App} from './App';
+
+configure({lang: 'ru'});
 
 const toaster = new Toaster();
 

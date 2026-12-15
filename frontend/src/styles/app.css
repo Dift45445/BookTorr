@@ -319,6 +319,7 @@ a {
   gap: 10px;
   flex-wrap: wrap;
   min-width: 0;
+  text-align: left;
 }
 
 .bt-disclosure-summary .g-text {
@@ -810,6 +811,16 @@ a {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+}
+
+.bt-torrent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bt-torrent-status .g-spin {
+  --g-spin-color: currentColor;
 }
 
 .bt-torrent-head {
@@ -1391,6 +1402,7 @@ body.eink-mode .bt-shelf-cover {
 /* ---- unified BookCover component ---- */
 .bt-cover {
   display: block;
+  position: relative;
   aspect-ratio: 2 / 3;
   flex-shrink: 0;
   border-radius: 8px;
@@ -1415,6 +1427,8 @@ body.eink-mode .bt-shelf-cover {
 }
 
 .bt-cover-img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -1428,6 +1442,8 @@ body.eink-mode .bt-shelf-cover {
 }
 
 .bt-cover-placeholder {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -1955,4 +1971,3021 @@ body.eink-mode .bt-shelf-cover {
   .bt-facet {
     padding: 7px 10px;
   }
+}
+
+/* ---- compact book cards and catalog/shelf view switch ---- */
+.bt-view-toggle {
+  flex: none;
+}
+
+.bt-view-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.bt-inline-loader {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  color: var(--g-color-text-secondary);
+}
+
+.bt-meta-line-main,
+.bt-meta-line-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bt-meta-line-side {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.bt-book-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  align-items: stretch;
+  gap: 12px;
+}
+
+.bt-book-grid--list {
+  grid-template-columns: 1fr;
+}
+
+.bt-book-card.g-card {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  height: 100%;
+  padding: 12px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 8px;
+  background: var(--g-color-base-float, #ffffff);
+  box-shadow: 0 1px 4px var(--g-color-sfx-shadow);
+  transition: box-shadow 0.15s ease;
+}
+
+.bt-book-card.g-card:hover {
+  box-shadow: 0 4px 14px var(--g-color-sfx-shadow);
+}
+
+.bt-book-cover-wrap {
+  width: 72px;
+  flex: none;
+}
+
+.bt-book-card .bt-cover--card {
+  width: 72px;
+  height: 108px;
+  max-height: none;
+  border: 0;
+  border-radius: 6px;
+  box-shadow: 0 1px 4px var(--g-color-sfx-shadow);
+}
+
+.bt-book-card .bt-cover-placeholder,
+.bt-book-card .bt-cover-img {
+  border-radius: 6px;
+}
+
+.bt-book-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bt-book-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bt-book-card .bt-book-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.3;
+  font-weight: 600;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.bt-book-card .bt-fav-button {
+  flex: none;
+  margin: -2px -2px 0 0;
+}
+
+.bt-book-card .bt-book-authors {
+  margin: 0;
+  color: var(--g-color-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+  max-height: 2.8em;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.bt-book-card .bt-inline-button.g-button {
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+}
+
+.bt-book-card .bt-inline-button.g-button:hover {
+  color: var(--g-color-text-link, #1e4ed8);
+}
+
+.bt-book-card .bt-book-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  margin: 0;
+  color: var(--g-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.bt-book-card .bt-book-meta .bt-inline-button.g-button {
+  max-width: 100%;
+  font-size: inherit;
+  color: inherit;
+}
+
+.bt-book-card .bt-book-meta .bt-inline-button .g-button__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bt-book-card .bt-meta-sep {
+  color: var(--g-color-text-secondary);
+}
+
+.bt-book-card .bt-book-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+  max-height: 48px;
+  overflow: hidden;
+}
+
+.bt-book-card .bt-book-labels .g-label {
+  max-width: 100%;
+}
+
+.bt-book-card .bt-book-annotation {
+  margin: 2px 0 0;
+  color: var(--g-color-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.bt-book-card .bt-book-format {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.bt-book-card .bt-book-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  margin-top: 2px;
+  padding-top: 2px;
+  border-top: 0;
+}
+
+.bt-book-card .bt-book-actions-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bt-book-card .bt-book-actions-primary .g-button {
+  flex: 0 0 auto;
+  min-height: 28px;
+}
+
+.bt-book-card .bt-book-actions-side {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.bt-book-card .bt-book-actions-side > .g-button {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+}
+
+.bt-book-card .bt-shelf-remove {
+  color: var(--g-color-text-secondary);
+}
+
+.bt-book-card .bt-shelf-remove:hover {
+  color: var(--g-color-text-danger, #b91c1c);
+}
+
+.bt-book-card .bt-rating {
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+.bt-book-card .bt-rating .g-button {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+}
+
+.bt-book-card .bt-star svg {
+  width: 14px;
+  height: 14px;
+}
+
+.bt-book-card .bt-book-note {
+  flex: 1 1 100%;
+  color: var(--g-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.bt-book-card .bt-book-offline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--g-color-base-generic, #f3f5f7);
+}
+
+.bt-book-card .bt-book-offline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+.bt-book-card .bt-book-offline-text {
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.bt-book-card .bt-book-offline-bytes {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.bt-book-card .bt-book-offline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.bt-book-card .bt-book-offline-actions .g-button {
+  min-height: 24px;
+  padding-inline: 6px;
+}
+
+.bt-book-card .bt-book-disclosure {
+  margin-top: 2px;
+}
+
+.bt-book-card .g-disclosure__trigger {
+  font-size: 12.5px;
+}
+
+.bt-book-card .bt-source-list,
+.bt-book-card .bt-track-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.bt-book-card .bt-source-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+  min-width: 0;
+}
+
+.bt-book-card .bt-source-name {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.bt-book-card .bt-source-meta {
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.bt-book-card .bt-track-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bt-book-card .bt-track-row .g-button {
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+}
+
+.bt-book-card .bt-track-size {
+  flex: none;
+  font-size: 11.5px;
+}
+
+@media (max-width: 767px) {
+  .bt-book-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .bt-book-card.g-card {
+    grid-template-columns: 64px minmax(0, 1fr);
+    gap: 10px;
+    padding: 10px;
+  }
+
+  .bt-book-cover-wrap {
+    width: 64px;
+  }
+
+  .bt-book-card .bt-cover--card {
+    width: 64px;
+    height: 96px;
+  }
+
+  .bt-book-card .bt-book-title {
+    font-size: 14.5px;
+  }
+
+  .bt-book-card .bt-book-actions-primary {
+    justify-content: flex-start;
+  }
+
+  .bt-book-card .bt-book-actions-primary .g-button {
+    flex: 0 0 auto;
+    min-height: 32px;
+  }
+
+  .bt-book-card .bt-book-actions-side .bt-rating .g-button {
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
+  }
+
+  .bt-book-card .bt-book-title-row .bt-fav-button {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+
+  .bt-catalog-disclosure .bt-disclosure-summary {
+    align-items: flex-start;
+  }
+
+  .bt-catalog-disclosure .bt-disclosure-summary .g-text {
+    flex: 1 1 100%;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Portrait phones from 360px: tiles are a real two-column grid, list stays one column. */
+@media (min-width: 360px) and (max-width: 767px) {
+  .bt-book-grid:not(.bt-book-grid--list) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card.g-card {
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-cover-wrap {
+    width: 44px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-cover--card {
+    width: 44px;
+    height: 66px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-title {
+    font-size: 13px;
+    -webkit-line-clamp: 3;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-authors {
+    font-size: 11px;
+    line-height: 1.35;
+    max-height: 2.7em;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-meta {
+    font-size: 10.5px;
+    gap: 0 4px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-labels {
+    gap: 3px;
+    max-height: 24px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-meta,
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-annotation,
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-disclosure,
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-offline,
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-format,
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-epub,
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-note,
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-actions-side .bt-rating {
+    display: none;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-actions-primary {
+    gap: 4px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-actions-primary .g-button {
+    min-height: 24px;
+    padding-inline: 4px;
+    font-size: 10.5px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-actions-side {
+    justify-content: flex-end;
+    margin-left: 0;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-rating .g-button {
+    width: 16px;
+    height: 16px;
+    min-width: 16px;
+    min-height: 16px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-star svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-shelf-remove {
+    width: 20px;
+    height: 20px;
+    min-width: 20px;
+    min-height: 20px;
+  }
+
+  .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .g-disclosure__trigger {
+    font-size: 11px;
+  }
+}
+
+/* Footer: links and copyright always share one line on phones. */
+@media (max-width: 767px) {
+  .bt-footer {
+    padding: 8px 10px;
+  }
+
+  .bt-footer .g-flex {
+    flex-wrap: nowrap !important;
+    gap: 4px !important;
+    justify-content: space-between !important;
+  }
+
+  .bt-footer .g-flex > .g-flex {
+    flex-wrap: nowrap !important;
+    gap: 2px !important;
+  }
+
+  .bt-footer .g-button {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 4px;
+    font-size: 11.5px;
+  }
+
+  .bt-footer .g-button__icon_side_end {
+    display: none;
+  }
+
+  .bt-footer img {
+    width: 14px !important;
+    height: 14px !important;
+  }
+
+  .bt-footer .g-text {
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 359px) {
+  .bt-footer img {
+    display: none;
+  }
+
+  .bt-footer .g-button {
+    padding: 0 2px;
+    font-size: 10.5px;
+  }
+
+  .bt-footer .g-text {
+    font-size: 10px;
+  }
+}
+
+/* ---- application updates ---- */
+.bt-update-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 18px 16px;
+  border-top: 1px solid var(--g-color-line-generic);
+  background: #f8fbff;
+}
+
+.bt-update-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.bt-update-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bt-update-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bt-update-notes-text {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bt-update-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bt-update-progress .g-progress {
+  flex: 1;
+}
+
+.bt-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.bt-update-path {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.bt-update-error {
+  padding: 0 18px 14px;
+}
+
+.bt-speedtest-meter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 180px;
+}
+
+.bt-speedtest-meter .g-progress {
+  flex: 1;
+}
+
+.bt-disk-indicator {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 180px;
+}
+
+.bt-disk-indicator .g-progress {
+  flex: 1;
+}
+
+.bt-settings-note {
+  padding: 0 18px 14px;
+  color: var(--g-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+@media (max-width: 640px) {
+  .bt-speedtest-meter,
+  .bt-disk-indicator {
+    min-width: 130px;
+  }
+}
+
+
+/* ---- Collection discovery (catalog) ---- */
+
+.bt-collection-section {
+  margin: 4px 0 0;
+}
+
+.bt-collection-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 2px 0 10px;
+}
+
+.bt-collection-section-subtitle {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+
+
+/* Collection tiles: compact cover-like cards built on Gravity's Card, Flex
+   and Text. Catalog books have no covers until they are on the shelf, so the
+   artwork is the shared collection image over a soft token gradient. */
+.bt-collection-tile {
+  --g-card-border-width: 1px;
+  --g-card-border-color: var(--g-color-line-generic);
+  --g-card-border-radius: var(--g-border-radius-xl);
+  height: 100%;
+  overflow: hidden;
+  transition:
+    border-color 0.16s ease,
+    transform 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+@media (hover: hover) {
+  .bt-collection-tile.g-card_clickable:hover {
+    border-color: var(--g-color-line-brand);
+    transform: translateY(-1px);
+  }
+}
+
+.bt-collection-tile-body {
+  min-height: 132px;
+  padding: var(--g-spacing-3);
+}
+
+.bt-collection-tile-art {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 76px;
+  height: 108px;
+  overflow: hidden;
+  border-radius: var(--g-border-radius-m);
+  background: linear-gradient(
+    150deg,
+    var(--g-color-base-info-light) 0%,
+    var(--g-color-base-float) 55%,
+    var(--g-color-base-positive-light) 100%
+  );
+}
+
+.bt-collection-tile-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+  user-select: none;
+}
+
+.bt-collection-tile-main {
+  min-width: 0;
+}
+
+.bt-collection-tile-title {
+  align-self: stretch;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.bt-collection-tile-author {
+  margin: 0;
+}
+
+.bt-collection-tile-meta {
+  min-width: 0;
+}
+
+/* Loading state mirrors the tile so the row does not jump on load. */
+.bt-collection-tile--skeleton {
+  border: 1px solid var(--g-color-line-generic);
+  border-radius: var(--g-border-radius-xl);
+  background: var(--g-color-base-float);
+  box-shadow: 0 1px 5px var(--g-color-sfx-shadow);
+}
+
+.bt-collection-tile-skeleton-art {
+  flex: none;
+  width: 76px;
+  height: 108px;
+  border-radius: var(--g-border-radius-m);
+}
+
+.bt-collection-tile-skeleton-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bt-collection-tile-skeleton-line {
+  width: 100%;
+  height: 12px;
+}
+
+.bt-collection-tile-skeleton-line--short {
+  width: 46%;
+}
+
+.bt-collection-tile-skeleton-line--title {
+  width: 82%;
+  height: 18px;
+}
+
+@media (max-width: 767px) {
+  .bt-collection-section-head {
+    flex-wrap: wrap;
+  }
+
+  .bt-collection-tile-body {
+    min-height: 106px;
+    padding: var(--g-spacing-2);
+  }
+
+  .bt-collection-tile-art,
+  .bt-collection-tile-skeleton-art {
+    width: 64px;
+    height: 88px;
+  }
+
+  .bt-collection-tile--skeleton {
+    box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bt-collection-tile {
+    transition: none;
+  }
+}
+
+.bt-collection-divider {
+  margin: 12px 0 0;
+}
+
+.bt-results-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 14px 0 -4px;
+}
+
+
+.bt-collection-count-skeleton {
+  width: 28px;
+  height: 18px;
+}
+
+/* Collection dialog */
+.bt-collection-dialog {
+  width: min(900px, calc(100vw - 32px));
+  max-width: min(900px, calc(100vw - 32px));
+}
+
+.bt-collection-dialog-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bt-collection-dialog-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.bt-collection-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bt-collection-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--g-color-line-generic);
+}
+
+.bt-collection-search {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.bt-collection-total {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.bt-collection-book-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.bt-collection-book-row {
+  display: grid;
+  grid-template-columns: 20px 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--g-color-line-light);
+}
+
+.bt-collection-book-row:last-child {
+  border-bottom: 0;
+}
+
+.bt-collection-book-row--skeleton {
+  align-items: start;
+}
+
+.bt-collection-book-cover {
+  width: 44px;
+}
+
+.bt-collection-book-cover .bt-cover--compact {
+  width: 44px;
+  height: 62px;
+  border-radius: 6px;
+}
+
+.bt-collection-book-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bt-collection-book-titleline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bt-collection-book-title {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bt-collection-book-author {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.bt-collection-book-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--g-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.bt-collection-book-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.bt-collection-book-progress {
+  max-width: 260px;
+  margin-top: 4px;
+}
+
+.bt-collection-more {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 4px;
+}
+
+.bt-collection-dialog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.bt-collection-selection {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bt-collection-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.bt-collection-job {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.bt-collection-job-head,
+.bt-collection-job-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bt-collection-job-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  .bt-collection-section-head {
+    align-items: flex-start;
+  }
+
+
+  .bt-collection-dialog {
+    width: 100%;
+    max-width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+
+  .bt-collection-dialog .g-dialog {
+    padding-block: 0;
+  }
+
+  .bt-collection-toolbar {
+    gap: 8px;
+  }
+
+  .bt-collection-search {
+    flex: 1 1 100%;
+  }
+
+  .bt-collection-total {
+    margin-left: 0;
+  }
+
+  .bt-collection-book-row {
+    grid-template-columns: 24px 40px minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .bt-collection-book-cover {
+    width: 40px;
+  }
+
+  .bt-collection-book-cover .bt-cover--compact {
+    width: 40px;
+    height: 56px;
+  }
+
+  .bt-collection-book-actions {
+    grid-column: 2 / -1;
+    justify-content: flex-start;
+    padding-top: 4px;
+  }
+
+  .bt-collection-dialog-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .bt-collection-footer-actions {
+    margin-left: 0;
+  }
+
+  .bt-collection-footer-actions .g-button {
+    flex: 1 1 auto;
+  }
+}
+
+
+/* Mobile collection dialog: make it a real full-screen sheet with one
+   scrollable body. Gravity UI's default mobile modal keeps a 20px margin and
+   lets the body overflow visibly, which puts the footer under the browser
+   chrome on Android. */
+@media (max-width: 767px) {
+  .bt-collection-dialog-modal {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+  }
+
+  .bt-collection-dialog-modal .g-modal__content-aligner {
+    width: 100% !important;
+    height: 100% !important;
+    padding: 0 !important;
+  }
+
+  .bt-collection-dialog-modal .g-modal__content {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 100% !important;
+    margin: 0 !important;
+  }
+
+  .bt-collection-dialog {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+  }
+
+  .bt-collection-dialog .g-dialog-body {
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    background: var(--g-color-base-modal);
+  }
+
+  .bt-collection-dialog .g-dialog-footer,
+  .bt-collection-dialog .g-dialog-header {
+    flex-shrink: 0;
+    background: var(--g-color-base-modal);
+  }
+
+  .bt-collection-book-titleline {
+    flex-wrap: nowrap;
+  }
+
+  .bt-collection-book-title {
+    flex: 1 1 auto;
+  }
+}
+
+/* Desktop collection dialog: keep the header and footer in the viewport and
+   scroll only the book list. Without this the dialog grows to the full list
+   height and the footer lands below the screen. */
+.bt-collection-dialog {
+  max-height: calc(100dvh - 40px);
+  overflow: hidden;
+}
+
+.bt-collection-dialog .g-dialog-body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.bt-collection-dialog .g-dialog-header,
+.bt-collection-dialog .g-dialog-footer {
+  flex-shrink: 0;
+}
+
+
+/* PageConstructor grid integration for the collection shelf. Keep the
+   constructor's Col sizes but remove its page-container width constraints. */
+.bt-collection-grid.container {
+  width: 100%;
+  max-width: none;
+  padding: 0;
+  margin: 0;
+}
+
+.bt-collection-grid .row {
+  margin-inline: -6px;
+}
+
+.bt-collection-grid .col {
+  padding-inline: 6px;
+}
+
+
+.bt-collection-grid.container-fluid {
+  width: 100% !important;
+  max-width: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.bt-collection-grid .row {
+  margin-inline: -6px !important;
+}
+
+.bt-collection-grid .col {
+  padding-inline: 6px !important;
+}
+
+.bt-collection-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+
+.bt-book-card--skeleton {
+  pointer-events: none;
+}
+
+.bt-book-card--skeleton .bt-book-main {
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.bt-pagination .g-pagination {
+  justify-content: center;
+}
+
+/* Search and filter surface: use Gravity spacing tokens and a compact active
+   filter row with UIKit Label close buttons. */
+.bt-filter-card {
+  gap: var(--g-spacing-3);
+  padding: var(--g-spacing-4);
+  margin-bottom: var(--g-spacing-5);
+}
+
+.bt-filter-row {
+  gap: var(--g-spacing-2);
+}
+
+.bt-filter-main-row {
+  gap: var(--g-spacing-2);
+}
+
+.bt-filter-panel {
+  margin-top: var(--g-spacing-4);
+  padding-top: var(--g-spacing-4);
+}
+
+.bt-filter-grid {
+  gap: var(--g-spacing-3);
+}
+
+.bt-filter-actions {
+  gap: var(--g-spacing-3);
+  margin-top: var(--g-spacing-4);
+}
+
+.bt-filter-actions-right {
+  gap: var(--g-spacing-2);
+}
+
+.bt-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--g-spacing-2);
+  padding-top: var(--g-spacing-3);
+  border-top: 1px solid var(--g-color-line-light);
+}
+
+.bt-active-filters .g-label {
+  max-width: min(100%, 360px);
+}
+
+.bt-book-fetch-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--g-spacing-2);
+  margin-top: var(--g-spacing-2);
+}
+
+.bt-book-fetch-progress .g-progress {
+  flex: 1;
+}
+
+.bt-book-fetch-progress .g-text {
+  white-space: nowrap;
+}
+
+.bt-torrent-copy {
+  flex: none;
+}
+
+.settings-definition-list {
+  padding: var(--g-spacing-4);
+}
+
+/* Project collection artwork (collection.jpg). The white JPG background is
+   blended into the card/hover gradient with multiply. */
+.bt-collection-artwork {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 96px;
+  overflow: hidden;
+  border-radius: var(--g-border-radius-m);
+}
+
+.bt-collection-artwork img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+  user-select: none;
+}
+
+.bt-collection-artwork--s {
+  width: 56px;
+  height: 76px;
+}
+
+.bt-collection-artwork--l {
+  width: 96px;
+  height: 128px;
+}
+
+.bt-collection-dialog-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--g-spacing-2);
+  margin-top: var(--g-spacing-1);
+}
+
+@media (max-width: 767px) {
+  .bt-collection-book-titleline {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .bt-collection-book-title {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .bt-collection-book-titleline .g-label {
+    flex: none;
+  }
+
+  .bt-collection-book-actions {
+    grid-column: 2 / -1;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    row-gap: var(--g-spacing-2);
+  }
+
+  .bt-collection-book-actions .g-select {
+    max-width: 100%;
+  }
+}
+
+/* Android touch targets: expand checkbox hit areas without shifting the grid. */
+@media (max-width: 767px) {
+  .bt-collection-check {
+    padding: 8px;
+    margin: -8px;
+  }
+
+  .bt-collection-check-all {
+    padding-block: 8px;
+    margin-block: -8px;
+  }
+
+  .bt-collection-total {
+    display: none;
+  }
+}
+
+/* LiveLib CSV import dialog (Gravity UI + PageConstructor grid). */
+.bt-livelib-dialog {
+  width: min(760px, calc(100vw - 32px));
+  max-width: min(760px, calc(100vw - 32px));
+}
+
+.bt-livelib-header-icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  color: var(--g-color-text-info);
+  background: var(--g-color-base-info-light);
+}
+
+.bt-livelib-body {
+  gap: var(--g-spacing-3);
+}
+
+.bt-livelib-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-1);
+}
+
+.bt-livelib-grid.container {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bt-livelib-grid .row {
+  margin-inline: -4px;
+}
+
+.bt-livelib-grid .col {
+  padding-inline: 4px;
+  margin-bottom: var(--g-spacing-2);
+}
+
+.bt-livelib-stat.g-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-1);
+  height: 100%;
+  padding: var(--g-spacing-3);
+  border-radius: var(--g-border-radius-l);
+}
+
+.bt-livelib-stat-skeleton {
+  border-radius: var(--g-border-radius-l);
+}
+
+.bt-livelib-loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-3);
+}
+
+.bt-livelib-job-card.g-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+  padding: var(--g-spacing-4);
+}
+
+.bt-livelib-job-card .g-progress {
+  width: 100%;
+}
+
+.bt-livelib-unmatched {
+  border-radius: var(--g-border-radius-l);
+}
+
+.bt-livelib-unmatched .bt-disclosure-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--g-spacing-2);
+}
+
+.bt-livelib-unmatched-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-1);
+  max-height: 220px;
+  padding: var(--g-spacing-2) 0 0;
+  overflow-y: auto;
+}
+
+.bt-livelib-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--g-spacing-2);
+  width: 100%;
+}
+
+.bt-livelib-footer .bt-collection-selection {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 767px) {
+  .bt-livelib-header-icon {
+    width: 36px;
+    height: 36px;
+  }
+
+  .bt-livelib-stat.g-card {
+    padding: var(--g-spacing-2);
+  }
+
+  .bt-livelib-unmatched-list {
+    max-height: 180px;
+  }
+
+  .bt-livelib-footer .bt-collection-footer-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .bt-livelib-footer .bt-collection-footer-actions .g-button {
+    flex: 1 1 auto;
+  }
+}
+
+/* Mobile settings: native Gravity controls, larger hitboxes and a wrapping
+   grid. Switches stay beside the text; selects/inputs move below the text and
+   take the full row width instead of squeezing it into many lines. */
+@media (max-width: 767px) {
+  .bt-settings-page .settings-section {
+    margin-bottom: var(--g-spacing-4);
+  }
+
+  .bt-settings-page .settings-row {
+    min-height: 56px;
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .bt-settings-page .settings-row-inner {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    row-gap: 8px;
+  }
+
+  .bt-settings-page .settings-row-main {
+    flex: 1 1 170px;
+    gap: 10px;
+  }
+
+  .bt-settings-page .settings-row-icon {
+    width: 20px;
+    height: 20px;
+  }
+
+  .bt-settings-page .settings-row-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bt-settings-page .settings-row-sub,
+  .bt-settings-page .settings-row-hint {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  .bt-settings-page .settings-row--stack .settings-row-control {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .bt-settings-page .settings-row--stack .settings-row-control .g-select,
+  .bt-settings-page .settings-row--stack .settings-row-control .g-text-input {
+    width: 100% !important;
+    max-width: 100%;
+  }
+
+  .bt-settings-page .settings-row-control .g-switch {
+    padding: 6px;
+    margin: -6px;
+  }
+
+  .bt-settings-page .settings-row-chevron {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    margin: -4px -4px -4px 0;
+  }
+
+  .bt-settings-page .g-button {
+    min-height: 36px;
+  }
+
+  .bt-settings-page .g-text-input,
+  .bt-settings-page .g-select {
+    min-height: 36px;
+  }
+
+  .bt-settings-page .settings-definition-list {
+    padding: var(--g-spacing-3);
+  }
+
+  .bt-settings-page .bt-dialog-body .g-switch {
+    padding-block: 6px;
+  }
+}
+
+/* Honest storage breakdown in settings (PageConstructor grid + Gravity Card). */
+.bt-storage-summary.g-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-3);
+  margin: var(--g-spacing-3) var(--g-spacing-4);
+  padding: var(--g-spacing-3);
+  border-radius: var(--g-border-radius-l);
+}
+
+.bt-storage-summary-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--g-spacing-2);
+}
+
+.bt-storage-grid.container {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bt-storage-grid .row {
+  margin-inline: -4px;
+}
+
+.bt-storage-grid .col {
+  padding-inline: 4px;
+  margin-bottom: var(--g-spacing-2);
+}
+
+.bt-storage-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-1);
+  min-width: 0;
+  padding: var(--g-spacing-2) var(--g-spacing-3);
+  border-radius: var(--g-border-radius-m);
+  background: var(--g-color-base-generic);
+}
+
+.bt-storage-note {
+  display: block;
+  line-height: 1.4;
+}
+
+@media (max-width: 767px) {
+  .bt-storage-summary.g-card {
+    margin: var(--g-spacing-3);
+    padding: var(--g-spacing-3);
+  }
+
+  .bt-storage-stat {
+    padding: var(--g-spacing-2);
+  }
+}
+
+/* Android/mobile footer: always pinned to the bottom edge of the viewport,
+   even when the page content is shorter than the screen. */
+@media (max-width: 767px) {
+  .bt-mobile-content .bt-footer {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    background: var(--g-color-base-background);
+    box-shadow: 0 -4px 16px var(--g-color-sfx-shadow);
+  }
+
+  .bt-mobile-content .bt-footer .g-flex {
+    align-items: center;
+  }
+
+  /* Reserve the fixed footer height so pagination and the last torrent card
+     are always reachable above it. */
+  .bt-mobile-content .bt-page {
+    padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Torrent supplements (branches) and update modal on Gravity UI. */
+.bt-branch-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-3);
+  margin-top: var(--g-spacing-1);
+}
+
+.bt-branch-card.g-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+  padding: var(--g-spacing-3);
+  border-radius: var(--g-border-radius-l);
+  background: var(--g-color-base-generic);
+}
+
+.bt-branch-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--g-spacing-2);
+}
+
+.bt-branch-title-wrap {
+  display: flex;
+  flex: 1 1 180px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bt-branch-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bt-branch-hashline {
+  display: flex;
+  align-items: center;
+  gap: var(--g-spacing-1);
+  min-width: 0;
+}
+
+.bt-branch-hash {
+  overflow-wrap: anywhere;
+}
+
+.bt-branch-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--g-spacing-2);
+}
+
+.bt-branch-message {
+  margin: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.bt-branch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--g-spacing-2);
+  padding-top: var(--g-spacing-1);
+}
+
+.bt-branch-meta {
+  color: var(--g-color-text-secondary);
+}
+
+.bt-update-dialog {
+  width: min(760px, calc(100vw - 32px));
+  max-width: min(760px, calc(100vw - 32px));
+}
+
+.bt-update-body {
+  gap: var(--g-spacing-3);
+}
+
+.bt-update-current.g-card,
+.bt-update-absorbed.g-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+  padding: var(--g-spacing-3);
+  border-radius: var(--g-border-radius-l);
+}
+
+.bt-update-current-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--g-spacing-2);
+}
+
+.bt-update-current-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bt-collection-dialog-subtitle {
+  overflow-wrap: anywhere;
+}
+
+.bt-update-hashline {
+  display: flex;
+  align-items: center;
+  gap: var(--g-spacing-1);
+  min-width: 0;
+}
+
+.bt-update-hash {
+  overflow-wrap: anywhere;
+}
+
+.bt-update-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+}
+
+.bt-update-or {
+  display: flex;
+  align-items: center;
+  gap: var(--g-spacing-2);
+}
+
+.bt-update-or::before,
+.bt-update-or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--g-color-line-generic);
+}
+
+.bt-update-file.g-card {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--g-spacing-3);
+  padding: var(--g-spacing-3);
+  border-radius: var(--g-border-radius-l);
+}
+
+.bt-update-file-info {
+  display: flex;
+  flex: 1 1 220px;
+  align-items: center;
+  gap: var(--g-spacing-2);
+  min-width: 0;
+  color: var(--g-color-text-info);
+}
+
+.bt-update-file-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bt-update-file-text .g-text {
+  overflow-wrap: anywhere;
+}
+
+.bt-update-preview {
+  align-self: flex-start;
+}
+
+.bt-update-preview-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-3);
+}
+
+.bt-update-grid.container {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bt-update-grid .row {
+  margin-inline: -4px;
+}
+
+.bt-update-grid .col {
+  padding-inline: 4px;
+  margin-bottom: var(--g-spacing-2);
+}
+
+.bt-update-action-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+}
+
+.bt-update-action-group {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.bt-update-absorbed-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-1);
+}
+
+.bt-update-absorbed-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--g-spacing-2);
+}
+
+.bt-update-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--g-spacing-3);
+  width: 100%;
+}
+
+.bt-update-footer-hint {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.bt-update-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--g-spacing-2);
+  margin-left: auto;
+}
+
+@media (max-width: 767px) {
+  .bt-update-footer {
+    align-items: stretch;
+  }
+
+  .bt-update-footer-hint {
+    flex-basis: 100%;
+  }
+
+  .bt-update-footer-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .bt-update-footer-actions .g-button {
+    flex: 1 1 auto;
+  }
+
+  .bt-update-preview {
+    align-self: stretch;
+  }
+
+  .bt-update-action-group {
+    width: 100%;
+  }
+
+  .bt-branch-actions .g-button {
+    flex: 1 1 auto;
+  }
+
+  .bt-torrent-actions .g-button {
+    min-height: 36px;
+  }
+}
+
+/* Application updates panel (Gravity UI Card + PageConstructor grid). */
+.bt-update-card.g-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-3);
+  margin: var(--g-spacing-3) var(--g-spacing-4);
+  padding: var(--g-spacing-3);
+  border-radius: var(--g-border-radius-l);
+  background: var(--g-color-base-float);
+}
+
+.bt-update-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bt-update-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--g-spacing-1);
+}
+
+.bt-update-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-1);
+  height: 100%;
+  min-width: 0;
+  padding: var(--g-spacing-2) var(--g-spacing-3);
+  border-radius: var(--g-border-radius-m);
+  background: var(--g-color-base-generic);
+}
+
+.bt-update-status-wrap {
+  padding: var(--g-spacing-3) var(--g-spacing-4);
+}
+
+.bt-update-actions .g-button {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 767px) {
+  .bt-update-card.g-card {
+    margin: var(--g-spacing-3);
+    padding: var(--g-spacing-3);
+  }
+
+  .bt-update-head {
+    flex-wrap: wrap;
+  }
+
+  .bt-update-actions {
+    align-items: stretch;
+  }
+
+  .bt-update-actions .g-button {
+    width: 100%;
+  }
+
+  .bt-update-progress {
+    flex-wrap: wrap;
+  }
+
+  .bt-update-progress .g-progress {
+    flex-basis: 100%;
+  }
+}
+
+/* ---- Shelf redesign: search, views, sort mode, book dialog ---- */
+.bt-shelf-scale-setting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-3);
+  padding: var(--g-spacing-4);
+}
+
+.bt-shelf-scale-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--g-spacing-2);
+}
+
+.bt-shelf-scale-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--g-spacing-2);
+}
+
+.bt-shelf-scale-label.g-button {
+  color: var(--g-color-text-secondary);
+}
+
+.bt-shelf-scale-label--active.g-button {
+  color: var(--g-color-text-brand);
+  background: var(--g-color-base-selection);
+}
+
+.bt-shelf-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--g-spacing-3);
+  margin-bottom: var(--g-spacing-3);
+}
+
+.bt-shelf-search {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.bt-shelf-view-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--g-spacing-2);
+  margin-left: auto;
+}
+
+.bt-shelf-view-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.bt-shelf-sort-button.g-button {
+  min-width: 28px;
+  padding-inline: 6px;
+}
+
+.bt-shelf-search-meta {
+  display: block;
+  margin: calc(-1 * var(--g-spacing-1)) 0 var(--g-spacing-2);
+}
+
+.bt-shelf-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--g-spacing-2);
+  margin-bottom: var(--g-spacing-3);
+}
+
+.bt-shelf-search-loading.g-card {
+  display: flex;
+  align-items: center;
+  gap: var(--g-spacing-3);
+  padding: var(--g-spacing-4);
+}
+
+.bt-shelf-books {
+  --bt-cover-scale: 1;
+}
+
+.bt-shelf-books .bt-book-card.g-card {
+  grid-template-columns: calc(90px * var(--bt-cover-scale)) minmax(0, 1fr);
+}
+
+.bt-shelf-books .bt-book-cover-wrap {
+  width: calc(90px * var(--bt-cover-scale));
+}
+
+.bt-shelf-books .bt-book-card .bt-cover--card {
+  width: calc(90px * var(--bt-cover-scale));
+  height: calc(135px * var(--bt-cover-scale));
+  max-height: none;
+}
+
+.bt-shelf-books .bt-book-card--clickable {
+  cursor: pointer;
+}
+
+.bt-shelf-books .bt-book-card--clickable:hover {
+  box-shadow: 0 6px 18px var(--g-color-sfx-shadow);
+}
+
+.bt-search-mark {
+  padding: 0 1px;
+  border-radius: 3px;
+  color: inherit;
+  background: var(--g-color-base-warning-light);
+}
+
+/* Sort mode */
+.bt-sort-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--g-spacing-3);
+  margin-bottom: var(--g-spacing-3);
+  padding: var(--g-spacing-3);
+  border: 1px solid var(--g-color-line-generic);
+  border-radius: var(--g-border-radius-l);
+  background: var(--g-color-base-float);
+}
+
+.bt-sort-toolbar-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.bt-sort-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--g-spacing-2);
+}
+
+.bt-sort-group {
+  margin-bottom: var(--g-spacing-4);
+}
+
+.bt-sort-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--g-spacing-2);
+  margin-bottom: var(--g-spacing-2);
+}
+
+.bt-sort-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+}
+
+.bt-shelf-books .bt-sort-list .bt-book-card.g-card {
+  grid-template-columns: calc(90px * var(--bt-cover-scale)) minmax(0, 1fr);
+}
+
+.bt-book-card--sort.g-card {
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.bt-book-card--sort.g-card:hover {
+  box-shadow: 0 4px 14px var(--g-color-sfx-shadow);
+}
+
+.bt-book-card--sort-selected.g-card {
+  border: 1px solid var(--g-color-line-brand);
+  box-shadow: 0 0 0 2px var(--g-color-base-selection);
+  transform: translateY(-2px);
+}
+
+.bt-sort-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--g-spacing-2);
+  width: 100%;
+  min-height: 36px;
+  padding: var(--g-spacing-1) var(--g-spacing-2);
+  border: 1px dashed var(--g-color-line-brand);
+  border-radius: var(--g-border-radius-m);
+  background: var(--g-color-base-selection);
+  color: var(--g-color-text-brand);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.bt-sort-slot:hover {
+  background: var(--g-color-base-info-light);
+}
+
+.bt-sort-slot-plus {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.bt-sort-selection-bar {
+  position: sticky;
+  bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--g-spacing-2);
+  margin-top: var(--g-spacing-3);
+  padding: var(--g-spacing-3);
+  border: 1px solid var(--g-color-line-brand);
+  border-radius: var(--g-border-radius-l);
+  background: var(--g-color-base-float);
+  box-shadow: 0 6px 20px var(--g-color-sfx-shadow);
+}
+
+.bt-sort-selection-title {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bt-sort-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--g-spacing-2);
+}
+
+/* Sort settings dialog */
+.bt-sort-settings-dialog {
+  width: min(760px, calc(100vw - 32px));
+  max-width: min(760px, calc(100vw - 32px));
+}
+
+.bt-sort-settings-body {
+  gap: var(--g-spacing-3);
+}
+
+.bt-sort-settings-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-3);
+}
+
+.bt-sort-settings-note.g-card {
+  padding: var(--g-spacing-3);
+}
+
+.bt-sort-year-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--g-spacing-2);
+}
+
+.bt-sort-collections-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+}
+
+.bt-sort-collection-row.g-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--g-spacing-2);
+  padding: var(--g-spacing-3);
+}
+
+.bt-sort-collection-row--active.g-card {
+  border-color: var(--g-color-line-brand);
+  background: var(--g-color-base-selection);
+}
+
+.bt-sort-collection-info {
+  display: flex;
+  flex: 1 1 180px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bt-sort-collection-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--g-spacing-2);
+}
+
+.bt-sort-collection-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--g-spacing-1);
+}
+
+.bt-sort-collection-create.g-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-3);
+  padding: var(--g-spacing-3);
+}
+
+.bt-sort-collection-books {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+  max-height: 240px;
+  overflow: auto;
+  padding: var(--g-spacing-2);
+  border: 1px solid var(--g-color-line-generic);
+  border-radius: var(--g-border-radius-m);
+}
+
+.bt-sort-smart-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--g-spacing-3);
+  align-items: end;
+}
+
+.bt-sort-smart-years {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--g-spacing-2);
+}
+
+.bt-sort-settings-footer {
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+/* Full-screen book card on shelf */
+.bt-shelf-book-dialog {
+  width: min(860px, calc(100vw - 32px));
+  max-width: min(860px, calc(100vw - 32px));
+}
+
+.bt-shelf-book-body {
+  gap: var(--g-spacing-4);
+}
+
+.bt-shelf-book-hero {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: var(--g-spacing-4);
+  align-items: start;
+}
+
+.bt-shelf-book-cover {
+  width: 190px;
+  max-width: 100%;
+}
+
+.bt-shelf-book-cover .bt-cover--detail {
+  width: 190px;
+  height: 285px;
+  max-width: 100%;
+  border-radius: var(--g-border-radius-l);
+  box-shadow: 0 8px 24px var(--g-color-sfx-shadow);
+}
+
+.bt-shelf-book-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+  min-width: 0;
+}
+
+.bt-shelf-book-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.bt-shelf-book-authors {
+  margin: 0;
+  color: var(--g-color-text-secondary);
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.bt-shelf-book-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--g-spacing-1);
+}
+
+.bt-shelf-book-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--g-spacing-2);
+  margin-top: var(--g-spacing-2);
+}
+
+.bt-shelf-book-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+}
+
+.bt-shelf-book-section .g-text {
+  margin: 0;
+}
+
+.bt-shelf-book-annotation {
+  white-space: pre-wrap;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.bt-shelf-book-info.g-card {
+  padding: var(--g-spacing-3);
+  border-radius: var(--g-border-radius-l);
+}
+
+.bt-shelf-book-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--g-spacing-2);
+}
+
+.bt-shelf-book-file.g-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 100px;
+  padding: var(--g-spacing-2) var(--g-spacing-3);
+  border-radius: var(--g-border-radius-m);
+}
+
+.bt-shelf-book-personal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+}
+
+.bt-shelf-book-rating {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bt-shelf-book-review {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bt-shelf-book-review .g-text {
+  white-space: pre-wrap;
+}
+
+.bt-shelf-book-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--g-spacing-1);
+}
+
+.bt-shelf-book-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-1);
+  max-width: 360px;
+}
+
+@media (max-width: 767px) {
+  .bt-shelf-books .bt-book-grid:not(.bt-book-grid--list) .bt-book-card.g-card {
+    grid-template-columns: calc(56px * var(--bt-cover-scale)) minmax(0, 1fr);
+  }
+
+  .bt-shelf-books .bt-book-grid:not(.bt-book-grid--list) .bt-book-cover-wrap {
+    width: calc(56px * var(--bt-cover-scale));
+  }
+
+  .bt-shelf-books .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-cover--card {
+    width: calc(56px * var(--bt-cover-scale));
+    height: calc(84px * var(--bt-cover-scale));
+  }
+
+  .bt-shelf-books .bt-book-grid--list .bt-book-card.g-card {
+    grid-template-columns: calc(80px * var(--bt-cover-scale)) minmax(0, 1fr);
+  }
+
+  .bt-shelf-books .bt-book-grid--list .bt-book-cover-wrap {
+    width: calc(80px * var(--bt-cover-scale));
+  }
+
+  .bt-shelf-books .bt-book-grid--list .bt-book-card .bt-cover--card {
+    width: calc(80px * var(--bt-cover-scale));
+    height: calc(120px * var(--bt-cover-scale));
+  }
+
+  .bt-shelf-books .bt-sort-list .bt-book-card.g-card {
+    grid-template-columns: calc(64px * var(--bt-cover-scale)) minmax(0, 1fr);
+  }
+
+  .bt-shelf-books .bt-sort-list .bt-book-cover-wrap {
+    width: calc(64px * var(--bt-cover-scale));
+  }
+
+  .bt-shelf-books .bt-sort-list .bt-book-card .bt-cover--card {
+    width: calc(64px * var(--bt-cover-scale));
+    height: calc(96px * var(--bt-cover-scale));
+  }
+
+  .bt-shelf-view-controls {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .bt-shelf-search {
+    flex-basis: 100%;
+  }
+
+  .bt-sort-toolbar-actions {
+    width: 100%;
+  }
+
+  .bt-sort-toolbar-actions .g-button {
+    flex: 1 1 auto;
+    min-height: 36px;
+  }
+
+  .bt-shelf-view-controls .g-button {
+    min-height: 36px;
+  }
+
+  .bt-sort-selection-bar {
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .bt-sort-selection-actions {
+    width: 100%;
+  }
+
+  .bt-sort-selection-actions .g-button {
+    min-height: 36px;
+  }
+
+  .bt-sort-smart-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .bt-sort-settings-footer .g-button {
+    width: 100%;
+  }
+
+  .bt-shelf-book-hero {
+    grid-template-columns: 1fr;
+  }
+
+  .bt-shelf-book-cover {
+    width: 160px;
+    justify-self: center;
+  }
+
+  .bt-shelf-book-cover .bt-cover--detail {
+    width: 160px;
+    height: 240px;
+  }
+
+  .bt-shelf-book-actions .g-button {
+    flex: 1 1 auto;
+  }
+
+  .bt-shelf-scale-setting {
+    padding: var(--g-spacing-3);
+  }
+}
+
+.bt-book-card-shell {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+}
+
+.bt-book-card-shell > .bt-book-card {
+  flex: 1;
+  width: 100%;
+}
+
+.bt-book-card-shell--clickable {
+  cursor: pointer;
+}
+
+/* Shelf cover sizing fixes: override legacy min-width on cover wrap */
+.bt-shelf-books .bt-book-cover-wrap {
+  min-width: 0;
+}
+
+.bt-shelf-books .bt-book-grid:not(.bt-book-grid--list) .bt-book-card .bt-book-annotation--snippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.bt-shelf-scale-head .g-text {
+  margin: 0;
+}
+
+/* ---- Shelf header, unified toolbar, drag reorder and series action ---- */
+.bt-shelf-header.g-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-4);
+  margin-bottom: var(--g-spacing-4);
+  padding: var(--g-spacing-5);
+  border-radius: var(--g-border-radius-l);
+}
+
+.bt-shelf-header-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--g-spacing-4);
+}
+
+.bt-shelf-heading {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.bt-shelf-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--g-spacing-2);
+  margin-left: auto;
+}
+
+.bt-shelf-menu-button.g-button {
+  flex: none;
+}
+
+.bt-shelf-header-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--g-spacing-3);
+  padding-top: var(--g-spacing-3);
+  border-top: 1px solid var(--g-color-line-generic);
+}
+
+.bt-shelf-header .bt-shelf-tabs.g-segmented-radio-group {
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin-bottom: 0;
+}
+
+.bt-shelf-header-tools {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-spacing-2);
+  padding-top: var(--g-spacing-3);
+  border-top: 1px solid var(--g-color-line-generic);
+}
+
+.bt-shelf-header-tools .bt-shelf-toolbar-row {
+  margin-bottom: 0;
+}
+
+.bt-shelf-header-tools .bt-shelf-search-meta {
+  margin: 0;
+}
+
+.bt-shelf-view-toggle.g-segmented-radio-group {
+  flex: none;
+}
+
+.bt-shelf-sort-button.g-button {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  flex: none;
+}
+
+.bt-sort-item {
+  position: relative;
+  width: 100%;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.bt-sort-item--dragging {
+  outline: 1px dashed var(--g-color-line-brand);
+  outline-offset: -1px;
+  border-radius: var(--g-border-radius-m);
+  background: var(--g-color-base-selection);
+}
+
+.bt-sort-item--dragging > .bt-book-card {
+  opacity: 0;
+}
+
+.bt-sort-drag-ghost {
+  position: fixed !important;
+  top: 0;
+  left: 0;
+  z-index: 1300;
+  margin: 0 !important;
+  pointer-events: none !important;
+  will-change: transform;
+  filter: drop-shadow(0 14px 24px var(--g-color-sfx-shadow));
+}
+
+.bt-sort-drag-ghost > .bt-book-card {
+  box-shadow: 0 12px 28px var(--g-color-sfx-shadow);
+}
+
+.bt-shelf-reordering,
+.bt-shelf-reordering * {
+  cursor: grabbing !important;
+}
+
+.bt-shelf-series-button.g-button .g-button__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  .bt-shelf-header.g-card {
+    gap: var(--g-spacing-3);
+    padding: var(--g-spacing-4);
+  }
+
+  .bt-shelf-head-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .bt-shelf-add-button.g-button {
+    flex: 1 1 auto;
+  }
+
+  .bt-shelf-header-tabs {
+    padding-top: var(--g-spacing-2);
+  }
+
+  .bt-shelf-header .bt-shelf-tabs.g-segmented-radio-group {
+    width: 100%;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .bt-shelf-header-tools {
+    padding-top: var(--g-spacing-2);
+  }
+
+  .bt-shelf-view-controls {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .bt-shelf-view-toggle.g-segmented-radio-group {
+    height: 36px;
+  }
+
+  .bt-shelf-view-toggle .g-segmented-radio-group__option {
+    height: 36px;
+    line-height: 36px;
+  }
+
+  .bt-shelf-sort-button.g-button {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+  }
+}
+
+.bt-sort-drag-ghost {
+  z-index: 9999;
+}
+
+/* ---- Shared view toggle option, shelf collections tab ---- */
+.bt-view-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.bt-shelf-collections-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--g-spacing-2);
+  margin-bottom: var(--g-spacing-3);
+}
+
+.bt-shelf-collections-bar > .g-text {
+  margin: 0;
+}
+
+/* Overlapping covers stack for user collections */
+.bt-shelf-stack {
+  position: relative;
+  width: 100%;
+  flex: none;
+}
+
+.bt-shelf-stack--1 {
+  aspect-ratio: 2 / 3;
+}
+
+.bt-shelf-stack--2 {
+  aspect-ratio: 100 / 114;
+}
+
+.bt-shelf-stack--3 {
+  aspect-ratio: 100 / 105;
+}
+
+.bt-shelf-stack-item {
+  position: absolute;
+  top: 0;
+  height: 100%;
+}
+
+.bt-shelf-stack--1 .bt-shelf-stack-item {
+  left: 0;
+  width: 100%;
+}
+
+.bt-shelf-stack--2 .bt-shelf-stack-item {
+  width: 76%;
+}
+
+.bt-shelf-stack--2 .bt-shelf-stack-item:nth-child(1) {
+  left: 0;
+}
+
+.bt-shelf-stack--2 .bt-shelf-stack-item:nth-child(2) {
+  left: 24%;
+}
+
+.bt-shelf-stack--3 .bt-shelf-stack-item {
+  width: 70%;
+}
+
+.bt-shelf-stack--3 .bt-shelf-stack-item:nth-child(1) {
+  left: 0;
+}
+
+.bt-shelf-stack--3 .bt-shelf-stack-item:nth-child(2) {
+  left: 15%;
+}
+
+.bt-shelf-stack--3 .bt-shelf-stack-item:nth-child(3) {
+  left: 30%;
+}
+
+.bt-shelf-books .bt-book-card.bt-shelf-collection-card .bt-shelf-stack-item .bt-cover--card {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border-radius: 6px;
+  box-shadow: 2px 0 7px var(--g-color-sfx-shadow);
+}
+
+.bt-shelf-collection-card .bt-book-actions {
+  margin-top: 2px;
+}
+
+/* Shelf collection modal: same layout as the regular collection modal */
+.bt-collection-book-row.bt-shelf-collection-row {
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+}
+
+.bt-shelf-collection-footer {
+  justify-content: flex-end;
+}
+
+.bt-shelf-header-top {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+/* CSV action moved into the three-dots menu: keep the trigger at the top-right */
+@media (max-width: 767px) {
+  .bt-shelf-head-actions {
+    width: auto;
+    margin-left: auto;
+    align-self: flex-start;
+  }
+
+  .bt-shelf-header .bt-shelf-tabs .g-segmented-radio-group__option {
+    flex: 0 0 auto;
+    font-size: 12px;
+  }
+
+  .bt-shelf-header .bt-shelf-tabs .g-segmented-radio-group__option-text {
+    margin: 0 6px;
+  }
+
+  .bt-collection-book-row.bt-shelf-collection-row {
+    grid-template-columns: 40px minmax(0, 1fr);
+  }
+
+  .bt-shelf-collection-footer .g-button {
+    width: 100%;
+  }
+}
+
+/* ---- Smart series suggestions on the Collections tab ---- */
+.bt-shelf-suggestions {
+  margin-bottom: var(--g-spacing-5);
+}
+
+.bt-shelf-suggestions-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: var(--g-spacing-3);
+}
+
+.bt-shelf-suggestions-head .g-text {
+  margin: 0;
+}
+
+@media (max-width: 767px) {
+  .bt-shelf-books .bt-book-grid.bt-shelf-suggestions-grid:not(.bt-book-grid--list) {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---- Catalog search polish: mobile buttons, Sheet filters, loading, empty actions ---- */
+@media (max-width: 767px) {
+  .bt-filter-main-row .g-button {
+    width: auto;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 36px;
+  }
+}
+
+.bt-sheet-filters .bt-filter-panel {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+
+.bt-sheet-filter-done.g-button {
+  width: 100%;
+  margin-top: var(--g-spacing-4);
+}
+
+.bt-catalog-toolbar .bt-catalog-search {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.bt-book-grid--stale {
+  opacity: 0.55;
+  transition: opacity 150ms ease;
+}
+
+.bt-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--g-spacing-2);
+  margin-top: var(--g-spacing-3);
 }

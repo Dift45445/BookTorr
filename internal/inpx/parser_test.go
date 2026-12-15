@@ -244,7 +244,7 @@ func TestDBBatchInsertAndFTS(t *testing.T) {
 	defer database.Close()
 
 	// Insert a fake torrent
-	torrentID, err := database.InsertTorrent("aabbccddeeff001122334455", "magnet:?test")
+	torrentID, err := database.InsertTorrent("aabbccddeeff001122334455", "magnet:?test", 0)
 	if err != nil {
 		t.Fatalf("InsertTorrent: %v", err)
 	}

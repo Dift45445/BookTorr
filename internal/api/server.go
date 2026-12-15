@@ -1,4 +1,4 @@
-﻿// Package api exposes the BookTorr REST API and the embedded Web UI.
+// Package api exposes the BookTorr REST API and the embedded Web UI.
 package api
 
 import (
@@ -31,6 +31,7 @@ import (
 	"booktorr/internal/extractor"
 	"booktorr/internal/mcp"
 	"booktorr/internal/torrent"
+	"booktorr/internal/update"
 )
 
 // Server holds the HTTP dependencies.
@@ -42,13 +43,16 @@ type Server struct {
 	MCP     *mcp.Server
 	WebFS   fs.FS
 	DataDir string
+	Update  *update.Manager
 
 	// ListenPort and OPDSOnly are filled by the command-line entry point.
 	ListenPort int
 	OPDSOnly   bool
 
-	fetches   *fetchCoordinator
-	audioJobs *audioJobStore
+	fetches           *fetchCoordinator
+	collectionFetches *collectionFetchStore
+	liveLibPreviews   *liveLibPreviewStore
+	audioJobs         *audioJobStore
 }
 
 // NewServer creates an API server.
@@ -59,6 +63,8 @@ func NewServer(database *db.DB, mgr *torrent.Manager, shelf *extractor.Service, 
 		ListenPort: 8090,
 	}
 	s.fetches = newFetchCoordinator(shelf, broker)
+	s.collectionFetches = newCollectionFetchStore()
+	s.liveLibPreviews = newLiveLibPreviewStore()
 	s.audioJobs = newAudioJobStore()
 	return s
 }
@@ -68,6 +74,13 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/version", s.handleVersion)
+	mux.HandleFunc("POST /api/server/restart", s.handleServerRestart)
+	mux.HandleFunc("POST /api/server/stop", s.handleServerStop)
+	mux.HandleFunc("GET /api/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("POST /api/update/download", s.handleUpdateDownload)
+	mux.HandleFunc("GET /api/update/status", s.handleUpdateStatus)
+	mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
 	mux.HandleFunc("GET /opds", s.handleOPDSRoot)
@@ -104,14 +117,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/torrents", s.handleListTorrents)
 	mux.HandleFunc("POST /api/torrents", s.handleAddTorrent)
 	mux.HandleFunc("POST /api/torrents/{hash}/replace", s.handleReplaceTorrent)
+	mux.HandleFunc("POST /api/torrents/{hash}/update-preview", s.handleTorrentUpdatePreview)
+	mux.HandleFunc("POST /api/torrents/{hash}/update-apply", s.handleTorrentUpdateApply)
 	mux.HandleFunc("DELETE /api/torrents/{hash}", s.handleDeleteTorrent)
 	mux.HandleFunc("PUT /api/torrents/{hash}/priority", s.handleSetTorrentPriority)
 	mux.HandleFunc("POST /api/torrents/{hash}/inpx", s.handleAttachINPX)
 	mux.HandleFunc("POST /api/torrents/network-pause", s.handleNetworkPause)
+	mux.HandleFunc("GET /api/power", s.handlePowerState)
+	mux.HandleFunc("GET /api/power/watch", s.handlePowerWatch)
 	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
 	mux.HandleFunc("GET /api/catalog/authors", s.handleCatalogAuthors)
 	mux.HandleFunc("GET /api/catalog/series", s.handleCatalogSeries)
 	mux.HandleFunc("GET /api/catalog/genres", s.handleCatalogGenres)
+	mux.HandleFunc("GET /api/collections", s.handleCollections)
+	mux.HandleFunc("GET /api/series", s.handleSeriesByName)
+	mux.HandleFunc("GET /api/collections/{id}/books", s.handleCollectionBooks)
+	mux.HandleFunc("POST /api/collections/{id}/fetch", s.handleCollectionFetch)
+	mux.HandleFunc("GET /api/collection-fetch/{job}", s.handleCollectionFetchStatus)
+	mux.HandleFunc("POST /api/collection-fetch/{job}/cancel", s.handleCollectionFetchCancel)
 	mux.HandleFunc("POST /api/maintenance/vacuum", s.handleVacuum)
 	mux.HandleFunc("POST /api/maintenance/clear-cache", s.handleClearCache)
 	mux.HandleFunc("GET /api/books/search", s.handleSearch)
@@ -135,8 +158,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/user/export", s.handleExportUserData)
 	mux.HandleFunc("POST /api/user/import", s.handleImportUserData)
 	mux.HandleFunc("GET /api/shelf", s.handleListShelf)
+	mux.HandleFunc("PUT /api/shelf/order", s.handleUpdateShelfOrder)
+	mux.HandleFunc("GET /api/shelf-collections", s.handleListShelfCollections)
+	mux.HandleFunc("POST /api/shelf-collections", s.handleCreateShelfCollection)
+	mux.HandleFunc("PUT /api/shelf-collections/{id}", s.handleUpdateShelfCollection)
+	mux.HandleFunc("DELETE /api/shelf-collections/{id}", s.handleDeleteShelfCollection)
 	mux.HandleFunc("GET /api/shelf/export", s.handleExportShelf)
 	mux.HandleFunc("POST /api/shelf/import", s.handleImportShelf)
+	mux.HandleFunc("POST /api/shelf/import/livelib/preview", s.handleLiveLibPreview)
+	mux.HandleFunc("POST /api/shelf/import/livelib/start", s.handleLiveLibStart)
 	mux.HandleFunc("POST /api/shelf/open-folder", s.handleOpenShelfFolder)
 	mux.HandleFunc("DELETE /api/shelf/{id}", s.handleDeleteShelf)
 	mux.HandleFunc("POST /api/shelf/{book_id}/download-audio", s.handleDownloadAudio)
@@ -289,10 +319,79 @@ func (s *Server) handleNetworkPause(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "paused": req.Paused})
 }
 
+// powerActive reports whether the server is doing work that needs the CPU or
+// network: torrent transfer/seeding, indexing, or an active shelf job.
+func (s *Server) powerActive() bool {
+	if s.Mgr != nil && s.Mgr.Active() {
+		return true
+	}
+	if s.fetches != nil && s.fetches.hasActive() {
+		return true
+	}
+	if s.collectionFetches != nil && s.collectionFetches.hasActive() {
+		return true
+	}
+	if s.audioJobs != nil && s.audioJobs.hasActive() {
+		return true
+	}
+	return false
+}
+
+func (s *Server) handlePowerState(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"active": s.powerActive()})
+}
+
+// handlePowerWatch streams "active"/"idle" lines to the Android foreground
+// service so it can hold wake/wifi locks only while transfers are running.
+func (s *Server) handlePowerWatch(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	send := func(active bool) bool {
+		line := "idle\n"
+		if active {
+			line = "active\n"
+		}
+		if _, err := fmt.Fprint(w, line); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	state := s.powerActive()
+	if !send(state) {
+		return
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			next := s.powerActive()
+			if next == state {
+				continue
+			}
+			state = next
+			if !send(state) {
+				return
+			}
+		}
+	}
+}
+
 func (s *Server) handleClearCache(w http.ResponseWriter, r *http.Request) {
-	var freed int64
+	var freed, cleared int64
 	if s.Mgr != nil {
-		freed = s.Mgr.ClearCache()
+		freed, cleared = s.Mgr.ClearCache()
 	}
 	debug.FreeOSMemory()
 	cacheBytes := int64(0)
@@ -300,10 +399,11 @@ func (s *Server) handleClearCache(w http.ResponseWriter, r *http.Request) {
 		cacheBytes = s.Mgr.CacheSizeOnDisk()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"freed_bytes": freed,
-		"cache_bytes": cacheBytes,
-		"db_bytes":    fileSize(filepath.Join(s.DataDir, "booktorr.db")),
+		"ok":            true,
+		"freed_bytes":   freed,
+		"cleared_bytes": cleared,
+		"cache_bytes":   cacheBytes,
+		"db_bytes":      fileSize(filepath.Join(s.DataDir, "booktorr.db")),
 	})
 }
 
@@ -436,6 +536,26 @@ func (s *Server) handleReplaceTorrent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	row, err := s.DB.GetTorrentByHash(oldHash)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "torrent not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if row.ParentID == 0 {
+		count, err := s.DB.CountTorrentChildren(row.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if count > 0 {
+			writeError(w, http.StatusConflict, "root torrent has "+strconv.Itoa(count)+" branch(es); use POST /api/torrents/"+oldHash+"/update-apply with action=replace")
+			return
+		}
+	}
 
 	result, err := s.Mgr.Replace(oldHash, src.Magnet, src.Data)
 	if err != nil {
@@ -490,13 +610,46 @@ func (s *Server) handleListTorrents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
-	hash := r.PathValue("hash")
-	keep := false
-	switch strings.ToLower(r.URL.Query().Get("keep_shelf")) {
-	case "1", "true", "yes":
-		keep = true
+	if s.Mgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "torrent manager is not configured")
+		return
 	}
-	if err := s.Mgr.Delete(hash, keep); err != nil {
+	hash := strings.ToLower(strings.TrimSpace(r.PathValue("hash")))
+	if !validInfoHash(hash) {
+		writeError(w, http.StatusBadRequest, "invalid info hash")
+		return
+	}
+	// keep_shelf is accepted for compatibility, but downloaded shelf books are
+	// user data and are never removed by a torrent deletion.
+	keep := true
+	vacuum := false
+	switch strings.ToLower(r.URL.Query().Get("vacuum")) {
+	case "1", "true", "yes":
+		vacuum = true
+	}
+	cacheBefore := s.Mgr.CacheSizeOnDisk()
+	row, err := s.DB.GetTorrentByHash(hash)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "torrent not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	deletedChildren := 0
+	if row.ParentID == 0 {
+		deleted, err := s.Mgr.DeleteRoot(hash, keep)
+		if err != nil {
+			if errors.Is(err, torrent.ErrTorrentNotFound) {
+				writeError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		deletedChildren = deleted
+	} else if err := s.Mgr.DeleteBranch(hash, keep); err != nil {
 		if errors.Is(err, torrent.ErrTorrentNotFound) {
 			writeError(w, http.StatusNotFound, err.Error())
 			return
@@ -504,7 +657,259 @@ func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	cacheAfter := s.Mgr.CacheSizeOnDisk()
+	response := map[string]any{
+		"ok":                 true,
+		"deleted_children":   deletedChildren,
+		"cache_before_bytes": cacheBefore,
+		"cache_after_bytes":  cacheAfter,
+	}
+	if vacuum {
+		// DeleteRoot/DeleteBranch remove the torrent immediately and clean
+		// orphan catalog rows in the background. Wait for that cleanup so
+		// VACUUM can actually release the freed pages and shrink the file.
+		s.Mgr.WaitCleanup()
+		dbPath := filepath.Join(s.DataDir, "booktorr.db")
+		before := fileSize(dbPath)
+		response["db_before_bytes"] = before
+		if err := s.DB.Vacuum(); err != nil {
+			response["vacuum_error"] = err.Error()
+		}
+		response["db_after_bytes"] = fileSize(dbPath)
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+type updatePreviewRequest struct {
+	AbsorbedChildren []string `json:"absorbed_children"`
+}
+
+func (s *Server) handleTorrentUpdatePreview(w http.ResponseWriter, r *http.Request) {
+	if s.Mgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "torrent manager is not configured")
+		return
+	}
+	oldHash := strings.ToLower(strings.TrimSpace(r.PathValue("hash")))
+	if !validInfoHash(oldHash) {
+		writeError(w, http.StatusBadRequest, "invalid info hash")
+		return
+	}
+	if err := r.ParseMultipartForm(1 << 30); err != nil {
+		writeError(w, http.StatusBadRequest, "multipart expected: "+err.Error())
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "file field required")
+		return
+	}
+	defer file.Close()
+	if strings.TrimSpace(header.Filename) == "" || !strings.EqualFold(filepath.Ext(header.Filename), ".torrent") {
+		writeError(w, http.StatusBadRequest, "only .torrent files are accepted")
+		return
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "read file: "+err.Error())
+		return
+	}
+	if len(data) == 0 {
+		writeError(w, http.StatusBadRequest, "empty .torrent file")
+		return
+	}
+
+	oldRow, err := s.DB.GetTorrentByHash(oldHash)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "torrent not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if oldRow.ParentID != 0 {
+		writeError(w, http.StatusBadRequest, "update is only available for root torrents")
+		return
+	}
+
+	oldFiles, err := s.Mgr.TorrentFiles(oldHash)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "old torrent files: "+err.Error())
+		return
+	}
+	newFiles, err := torrent.ParseTorrentFiles(data)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "parse .torrent: "+err.Error())
+		return
+	}
+
+	children, err := s.DB.ListTorrentChildren(oldRow.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list children: "+err.Error())
+		return
+	}
+	childFiles := make(map[string][]torrent.TorrentFile, len(children))
+	for _, c := range children {
+		if f, ferr := s.Mgr.TorrentFiles(c.InfoHash); ferr == nil {
+			childFiles[c.InfoHash] = f
+		}
+	}
+
+	result := torrent.PreviewReplace(oldFiles, newFiles, childFiles)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"old_coverage":      result.OldCoverage,
+		"new_coverage":      result.NewCoverage,
+		"absorbed_children": result.AbsorbedChildren,
+		"recommendation":    result.Recommendation,
+		"old_files":         result.OldFiles,
+		"new_files":         result.NewFiles,
+		"added_files":       result.AddedFiles,
+		"added_bytes":       result.AddedBytes,
+	})
+}
+
+func (s *Server) handleTorrentUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if s.Mgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "torrent manager is not configured")
+		return
+	}
+	oldHash := strings.ToLower(strings.TrimSpace(r.PathValue("hash")))
+	if !validInfoHash(oldHash) {
+		writeError(w, http.StatusBadRequest, "invalid info hash")
+		return
+	}
+	if err := r.ParseMultipartForm(1 << 30); err != nil {
+		writeError(w, http.StatusBadRequest, "multipart expected: "+err.Error())
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "file field required")
+		return
+	}
+	defer file.Close()
+	if strings.TrimSpace(header.Filename) == "" || !strings.EqualFold(filepath.Ext(header.Filename), ".torrent") {
+		writeError(w, http.StatusBadRequest, "only .torrent files are accepted")
+		return
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "read file: "+err.Error())
+		return
+	}
+	if len(data) == 0 {
+		writeError(w, http.StatusBadRequest, "empty .torrent file")
+		return
+	}
+
+	action := strings.ToLower(strings.TrimSpace(r.FormValue("action")))
+	switch action {
+	case "attach", "replace":
+	default:
+		writeError(w, http.StatusBadRequest, "action must be attach or replace")
+		return
+	}
+
+	oldRow, err := s.DB.GetTorrentByHash(oldHash)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "torrent not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if oldRow.ParentID != 0 {
+		writeError(w, http.StatusBadRequest, "update is only available for root torrents")
+		return
+	}
+
+	deleteAbsorbed := false
+	if v := strings.TrimSpace(r.FormValue("delete_absorbed")); v != "" {
+		parsed, err := strconv.ParseBool(v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "delete_absorbed must be a boolean")
+			return
+		}
+		deleteAbsorbed = parsed
+	}
+
+	var absorbed []string
+	if v := r.FormValue("absorbed_children"); v != "" {
+		if err := json.Unmarshal([]byte(v), &absorbed); err != nil {
+			writeError(w, http.StatusBadRequest, "absorbed_children must be a JSON array")
+			return
+		}
+	}
+	if len(absorbed) > 0 {
+		children, err := s.DB.ListTorrentChildren(oldRow.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		branches := make(map[string]bool, len(children))
+		for _, child := range children {
+			branches[strings.ToLower(child.InfoHash)] = true
+		}
+		for i := range absorbed {
+			hash := strings.ToLower(strings.TrimSpace(absorbed[i]))
+			if hash == "" || !branches[hash] {
+				writeError(w, http.StatusBadRequest, "absorbed_children must contain only branches of this root: "+absorbed[i])
+				return
+			}
+			absorbed[i] = hash
+		}
+	}
+	var absorbedToDelete []string
+	if deleteAbsorbed {
+		absorbedToDelete = absorbed
+	}
+
+	if action == "attach" {
+		row, err := s.DB.GetTorrentByHash(oldHash)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeError(w, http.StatusNotFound, "torrent not found")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if row.ParentID != 0 {
+			writeError(w, http.StatusBadRequest, "attach is only available for root torrents")
+			return
+		}
+		hash, err := s.Mgr.AddTorrentBytesParent(data, row.ID)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.DB.InvalidateCatalogCache()
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "info_hash": hash, "action": "attach"})
+		return
+	}
+
+	result, err := s.Mgr.ReplaceRoot(oldHash, data, absorbedToDelete)
+	if err != nil {
+		switch {
+		case errors.Is(err, torrent.ErrTorrentNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, torrent.ErrTorrentExists), errors.Is(err, torrent.ErrTorrentBusy):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":            true,
+		"action":        "replace",
+		"old_info_hash": result.OldHash,
+		"info_hash":     result.NewHash,
+		"reindexed":     result.Reindexed,
+		"books":         result.Books,
+	})
 }
 
 func (s *Server) handleSetTorrentPriority(w http.ResponseWriter, r *http.Request) {
@@ -713,6 +1118,7 @@ type sourceJSON struct {
 	FileSize    int64  `json:"file_size"`
 	LibID       string `json:"lib_id,omitempty"`
 	LibRate     int    `json:"lib_rate"`
+	EditionID   int64  `json:"edition_id,omitempty"`
 	Priority    int    `json:"priority"`
 	Peers       int    `json:"peers"`
 	Cached      bool   `json:"cached"`
@@ -743,6 +1149,27 @@ func isAudioBookExt(ext string) bool {
 	}
 }
 
+type formatJSON struct {
+	SourceID    int64  `json:"source_id"`
+	Ext         string `json:"ext"`
+	Size        int64  `json:"size"`
+	TorrentHash string `json:"torrent_hash"`
+	Cached      bool   `json:"cached,omitempty"`
+}
+
+type editionJSON struct {
+	ID                int64  `json:"id"`
+	BookID            int64  `json:"book_id"`
+	SeriesID          int64  `json:"series_id"`
+	Series            string `json:"series"`
+	SeriesNo          int    `json:"series_no"`
+	Lang              string `json:"lang"`
+	Title             string `json:"title"`
+	Legacy            bool   `json:"legacy"`
+	SourceCount       int    `json:"source_count"`
+	PreferredSourceID int64  `json:"preferred_source_id"`
+}
+
 type bookJSON struct {
 	ID              int64            `json:"id"`
 	TorrentID       int64            `json:"torrent_id"`
@@ -753,6 +1180,11 @@ type bookJSON struct {
 	Authors         string           `json:"authors"`
 	Series          string           `json:"series"`
 	SeriesNo        int              `json:"series_no"`
+	PrimarySeries   string           `json:"primary_series,omitempty"`
+	PrimarySeriesNo int              `json:"primary_series_no,omitempty"`
+	Translation     string           `json:"translation,omitempty"`
+	SeriesCount     int              `json:"series_count,omitempty"`
+	Editions        []editionJSON    `json:"editions,omitempty"`
 	Genre           string           `json:"genre"`
 	Lang            string           `json:"lang"`
 	Year            int              `json:"year"`
@@ -769,6 +1201,7 @@ type bookJSON struct {
 	CustomTags      string           `json:"custom_tags"`
 	CreatedAt       string           `json:"created_at,omitempty"`
 	HasAudio        bool             `json:"has_audio"`
+	Formats         []formatJSON     `json:"formats,omitempty"`
 	Sources         []sourceJSON     `json:"sources"`
 	Files           []fileJSON       `json:"files"`
 	Tracks          []audioTrackJSON `json:"tracks,omitempty"`
@@ -779,19 +1212,50 @@ func toSourceJSON(src db.BookSource) sourceJSON {
 		SourceID: src.ID, TorrentID: src.TorrentID, TorrentHash: src.TorrentHash,
 		TorrentName: src.TorrentName, ArchiveName: src.ArchiveName, FileName: src.FileName,
 		Ext: src.Ext, FileSize: src.FileSize, LibID: src.LibID, LibRate: src.LibRate,
-		Priority: src.Priority, Peers: src.Peers, Cached: src.Cached,
+		EditionID: src.EditionID, Priority: src.Priority, Peers: src.Peers, Cached: src.Cached,
 	}
 }
 
-func toBookJSON(b db.Book) bookJSON {
+// bookFormats collapses the book's sources into one entry per format. Audio
+// chapters collapse to a single "audio" element; the first text source wins
+// so callers can default to reading. When includeCached is false (lists) the
+// cached flag is omitted — it is only meaningful on the detail card.
+func bookFormats(sources []db.BookSource, includeCached bool) []formatJSON {
+	var text, audio []formatJSON
+	seen := map[string]bool{}
+	for _, src := range sources {
+		ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(src.Ext), "."))
+		if isAudioBookExt(ext) {
+			ext = "audio"
+		}
+		if seen[ext] {
+			continue
+		}
+		seen[ext] = true
+		f := formatJSON{SourceID: src.ID, Ext: ext, Size: src.FileSize, TorrentHash: src.TorrentHash}
+		if includeCached {
+			f.Cached = src.Cached
+		}
+		if ext == "audio" {
+			audio = append(audio, f)
+		} else {
+			text = append(text, f)
+		}
+	}
+	return append(text, audio...)
+}
+
+func toBookJSON(b db.Book, includeCached bool) bookJSON {
 	out := bookJSON{
 		ID: b.ID, TorrentID: b.TorrentID, ArchiveName: b.ArchiveName, FileName: b.FileName,
 		Ext: b.Ext, Title: b.Title, Authors: b.Authors, Series: b.Series, SeriesNo: b.SeriesNo,
+		PrimarySeries: b.PrimarySeries, PrimarySeriesNo: b.PrimarySeriesNo,
 		Genre: b.Genre, Lang: b.Lang, Year: b.Year, FileSize: b.FileSize, LibID: b.LibID,
 		LibRate: b.LibRate, Date: b.Date, Keywords: b.Keywords, OnShelf: b.OnShelf,
 		IsFavorite: b.IsFavorite, UserRating: b.UserRating, ReadingProgress: b.ReadingProgress,
 		Review: b.Review, CustomTags: b.CustomTags, CreatedAt: b.CreatedAt,
 	}
+	out.Formats = bookFormats(b.Sources, includeCached)
 	out.Sources = make([]sourceJSON, 0, len(b.Sources))
 	out.Files = make([]fileJSON, 0)
 	for _, src := range b.Sources {
@@ -845,25 +1309,8 @@ func (s *Server) attachLiveSources(b *db.Book) {
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
-	page := parseIntDefault(qs.Get("page"), 1)
-	pageSize := parseIntDefault(qs.Get("page_size"), 24)
-	if pageSize > 100 {
-		pageSize = 100
-	}
-	params := db.SearchParams{
-		Query: qs.Get("q"), Author: qs.Get("author"), Title: qs.Get("title"),
-		Series: qs.Get("series"), Genre: qs.Get("genre"), Lang: qs.Get("lang"),
-		Ext: qs.Get("ext"), Year: parseIntDefault(qs.Get("year"), 0),
-		MinRate: parseIntDefault(qs.Get("min_rate"), 0), Page: page, PageSize: pageSize,
-		TorrentHash: qs.Get("torrent"), ContentType: qs.Get("type"), Sort: qs.Get("sort"),
-	}
-	if id, err := strconv.ParseInt(qs.Get("torrent_id"), 10, 64); err == nil {
-		params.TorrentID = id
-	}
-	switch strings.ToLower(qs.Get("favorite")) {
-	case "1", "true", "yes":
-		params.FavoriteOnly = true
-	}
+	params := parseSearchParams(qs)
+	page, pageSize := params.Page, params.PageSize
 
 	books, total, err := s.DB.SearchBooksAdvanced(params)
 	if err != nil {
@@ -873,7 +1320,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	out := make([]bookJSON, 0, len(books))
 	for i := range books {
 		s.attachLiveSources(&books[i])
-		out = append(out, toBookJSON(books[i]))
+		out = append(out, toBookJSON(books[i], false))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"books":     out,
@@ -954,7 +1401,7 @@ func (s *Server) handleFavorites(w http.ResponseWriter, r *http.Request) {
 	out := make([]bookJSON, 0, len(books))
 	for i := range books {
 		s.attachLiveSources(&books[i])
-		out = append(out, toBookJSON(books[i]))
+		out = append(out, toBookJSON(books[i], false))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"books": out, "total": total, "page": page, "page_size": pageSize,
@@ -1050,7 +1497,7 @@ func (s *Server) handleNewReleases(w http.ResponseWriter, r *http.Request) {
 	out := make([]bookJSON, 0, len(books))
 	for i := range books {
 		s.attachLiveSources(&books[i])
-		out = append(out, toBookJSON(books[i]))
+		out = append(out, toBookJSON(books[i], false))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"books": out})
 }
@@ -1097,7 +1544,7 @@ func (s *Server) handleGetBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.attachLiveSources(book)
-	resp := map[string]any{"book": toBookJSON(*book)}
+	resp := map[string]any{"book": toBookJSON(*book, true)}
 	if item, err := s.DB.GetShelfItemByBookID(id); err == nil {
 		resp["shelf"] = toShelfJSON(*item)
 	}
@@ -1108,6 +1555,29 @@ func (s *Server) handleFetchBook(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	sourceID, _ := strconv.ParseInt(r.URL.Query().Get("source_id"), 10, 64)
+	if sourceID > 0 {
+		if s.Shelf == nil {
+			writeError(w, http.StatusServiceUnavailable, "shelf service is not configured")
+			return
+		}
+		item, err := s.Shelf.FetchSourceWithProgress(context.WithoutCancel(r.Context()), id, sourceID, nil)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeError(w, http.StatusNotFound, "book source not found")
+				return
+			}
+			if r.Context().Err() != nil {
+				return
+			}
+			writeError(w, http.StatusInternalServerError, sourceErrorMessage(err))
+			return
+		}
+		s.notifyShelfChange(item.BookID)
+		s.shelfCoverStep(item.BookID)
+		writeJSON(w, http.StatusOK, toShelfJSON(*item))
 		return
 	}
 	item, err := s.fetches.wait(r.Context(), id)
@@ -1127,7 +1597,23 @@ func (s *Server) handleFetchBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notifyShelfChange(item.BookID)
+	s.shelfCoverStep(item.BookID)
 	writeJSON(w, http.StatusOK, toShelfJSON(*item))
+}
+
+// resolveBookSource looks up a source id globally. A source that belongs to
+// another book is a hard 404; a source that is missing entirely (stale id
+// after a reindex) is returned as nil so callers can fall back to the
+// extension-based default behaviour.
+func (s *Server) resolveBookSource(bookID, sourceID int64) (*db.BookSource, bool, error) {
+	src, err := s.DB.GetBookSource(sourceID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return src, src.BookID != bookID, nil
 }
 
 func (s *Server) handleDownloadBook(w http.ResponseWriter, r *http.Request) {
@@ -1153,51 +1639,75 @@ func (s *Server) handleDownloadBook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if bookExt := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(book.Ext), ".")); bookExt != "fb2" {
+			if extractor.IsDownloadOnlyExt(bookExt) {
+				writeError(w, http.StatusBadRequest, "Формат "+bookExt+" только для скачивания или открытия во внешнем приложении. Конвертация в EPUB не поддерживается.")
+				return
+			}
 			writeError(w, http.StatusBadRequest, "Конвертация в EPUB поддерживается только для формата FB2. Скачайте файл в оригинальном формате")
 			return
 		}
 	}
 
 	if sourceID > 0 {
-		sources, err := s.DB.ListSources(id)
+		src, otherBook, err := s.resolveBookSource(id, sourceID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		var src *db.BookSource
-		for i := range sources {
-			if sources[i].ID == sourceID {
-				src = &sources[i]
-				break
-			}
-		}
-		if src == nil {
+		if otherBook {
 			writeError(w, http.StatusNotFound, "book source not found")
 			return
 		}
-		srcExt := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(src.Ext), "."))
-		if format == "epub" && srcExt != "fb2" {
-			writeError(w, http.StatusBadRequest, "Конвертация в EPUB поддерживается только для формата FB2. Скачайте файл в оригинальном формате")
-			return
-		}
-		if src.ArchiveName != "" {
-			writeError(w, http.StatusBadRequest, "источник находится внутри архива; используйте обычное скачивание книги")
-			return
-		}
-		if s.Mgr == nil {
-			writeError(w, http.StatusServiceUnavailable, "torrent manager is not configured")
-			return
-		}
-		path, err := s.Mgr.EnsureFileDownloaded(r.Context(), src.TorrentHash, src.FileName)
-		if err != nil {
-			if r.Context().Err() != nil {
+		if src == nil {
+			// The source id went stale after a reindex (or never belonged to
+			// this book): fall back to the extension-based default source.
+			sourceID = 0
+		} else {
+			srcExt := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(src.Ext), "."))
+			if format == "epub" && srcExt != "fb2" {
+				if extractor.IsDownloadOnlyExt(srcExt) {
+					writeError(w, http.StatusBadRequest, "Формат "+srcExt+" только для скачивания или открытия во внешнем приложении. Конвертация в EPUB не поддерживается.")
+					return
+				}
+				writeError(w, http.StatusBadRequest, "Конвертация в EPUB поддерживается только для формата FB2. Скачайте файл в оригинальном формате")
 				return
 			}
-			writeError(w, http.StatusInternalServerError, err.Error())
+			if src.ArchiveName != "" {
+				if s.Shelf == nil {
+					writeError(w, http.StatusServiceUnavailable, "shelf service is not configured")
+					return
+				}
+				path, _, cleanup, matErr := s.Shelf.MaterializeSource(r.Context(), id, sourceID)
+				if matErr != nil {
+					if errors.Is(matErr, sql.ErrNoRows) {
+						writeError(w, http.StatusNotFound, "book source not found")
+						return
+					}
+					if r.Context().Err() != nil {
+						return
+					}
+					writeError(w, http.StatusInternalServerError, sourceErrorMessage(matErr))
+					return
+				}
+				defer cleanup()
+				s.serveBookDownload(w, r, path, filepath.Base(src.FileName), src.Ext, format)
+				return
+			}
+			if s.Mgr == nil {
+				writeError(w, http.StatusServiceUnavailable, "torrent manager is not configured")
+				return
+			}
+			path, err := s.Mgr.EnsureFileDownloaded(r.Context(), src.TorrentHash, src.FileName)
+			if err != nil {
+				if r.Context().Err() != nil {
+					return
+				}
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			s.serveBookDownload(w, r, path, filepath.Base(src.FileName), src.Ext, format)
 			return
 		}
-		s.serveBookDownload(w, r, path, filepath.Base(src.FileName), src.Ext, format)
-		return
 	}
 
 	// OPDS readers often close the connection right after starting a download.
@@ -1217,7 +1727,17 @@ func (s *Server) handleDownloadBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notifyShelfChange(item.BookID)
-	s.serveBookDownload(w, r, item.LocalPath, extractor.DownloadName(&item.Book), item.Book.Ext, format)
+	name := extractor.DownloadName(&item.Book)
+	ext := item.Book.Ext
+	// If the shelf entry was fetched from a specific source (format picker),
+	// the local file extension is the real one even when the card's default
+	// format differs.
+	if localExt := strings.TrimPrefix(strings.ToLower(filepath.Ext(item.LocalPath)), "."); localExt != "" &&
+		localExt != strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), ".")) {
+		ext = localExt
+		name = strings.TrimSuffix(name, filepath.Ext(name)) + "." + localExt
+	}
+	s.serveBookDownload(w, r, item.LocalPath, name, ext, format)
 }
 
 // notifyShelfChange tells connected Web UIs that a book was added to the shelf,
@@ -1236,15 +1756,19 @@ func sourceErrorMessage(err error) string {
 	if err == nil {
 		return ""
 	}
-	const noPeers = "РЅРµС‚ РґРѕСЃС‚СѓРїРЅС‹С… РїРёСЂРѕРІ РґР»СЏ СЌС‚РѕР№ СЂР°Р·РґР°С‡Рё: РІРєР»СЋС‡РёС‚Рµ СЂР°Р·РґР°С‡Сѓ РІ РєР»РёРµРЅС‚Рµ РёР»Рё РїРѕРґРѕР¶РґРёС‚Рµ, РїРѕРєР° РїРѕСЏРІСЏС‚СЃСЏ СЃРёРґС‹"
+	const noPeers = "\u043d\u0435\u0442 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b\u0445 \u043f\u0438\u0440\u043e\u0432 \u0434\u043b\u044f \u044d\u0442\u043e\u0439 \u0440\u0430\u0437\u0434\u0430\u0447\u0438: \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0440\u0430\u0437\u0434\u0430\u0447\u0443 \u0432 \u043a\u043b\u0438\u0435\u043d\u0442\u0435 \u0438\u043b\u0438 \u043f\u043e\u0434\u043e\u0436\u0434\u0438\u0442\u0435, \u043f\u043e\u043a\u0430 \u043f\u043e\u044f\u0432\u044f\u0442\u0441\u044f \u0441\u0438\u0434\u044b"
 	if errors.Is(err, torrent.ErrSourceStalled) {
 		return noPeers
 	}
 	if errors.Is(err, torrent.ErrTorrentNotFound) {
-		return "СЂР°Р·РґР°С‡Р° РЅРµ Р·Р°РіСЂСѓР¶РµРЅР°: РґРѕР±Р°РІСЊС‚Рµ РµС‘ Р·Р°РЅРѕРІРѕ РЅР° РІРєР»Р°РґРєРµ В«РўРѕСЂСЂРµРЅС‚С‹В»"
+		return "\u0440\u0430\u0437\u0434\u0430\u0447\u0430 \u043d\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u0430: \u0434\u043e\u0431\u0430\u0432\u044c\u0442\u0435 \u0435\u0451 \u0437\u0430\u043d\u043e\u0432\u043e \u043d\u0430 \u0432\u043a\u043b\u0430\u0434\u043a\u0435 \u00ab\u0422\u043e\u0440\u0440\u0435\u043d\u0442\u044b\u00bb"
 	}
 	if errors.Is(err, torrent.ErrFileNotFound) {
-		return "С„Р°Р№Р» РєРЅРёРіРё РЅРµ РЅР°Р№РґРµРЅ РІ СЂР°Р·РґР°С‡Рµ: РІРѕР·РјРѕР¶РЅРѕ, СЂР°Р·РґР°С‡Р° Р±С‹Р»Р° Р·Р°РјРµРЅРµРЅР°"
+		return "\u0444\u0430\u0439\u043b \u043a\u043d\u0438\u0433\u0438 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d \u0432 \u0440\u0430\u0437\u0434\u0430\u0447\u0435: \u0432\u043e\u0437\u043c\u043e\u0436\u043d\u043e, \u0440\u0430\u0437\u0434\u0430\u0447\u0430 \u0431\u044b\u043b\u0430 \u0437\u0430\u043c\u0435\u043d\u0435\u043d\u0430"
+	}
+	const cacheFull = "\u043a\u044d\u0448 \u043f\u0435\u0440\u0435\u043f\u043e\u043b\u043d\u0435\u043d: \u0443\u0432\u0435\u043b\u0438\u0447\u044c\u0442\u0435 \u043b\u0438\u043c\u0438\u0442 \u043a\u044d\u0448\u0430 \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 \u0438\u043b\u0438 \u043e\u0447\u0438\u0441\u0442\u0438\u0442\u0435 \u043a\u044d\u0448"
+	if errors.Is(err, torrent.ErrCacheLimit) || strings.Contains(err.Error(), torrent.ErrCacheLimit.Error()) {
+		return cacheFull
 	}
 	// WithBookArchive aggregates per-source failures into one string, so the
 	// sentinel is no longer wrapped; match the text to keep the hint useful.
@@ -1259,6 +1783,10 @@ func (s *Server) serveBookDownload(w http.ResponseWriter, r *http.Request, sourc
 	bookExt := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), "."))
 	if format == "epub" {
 		if bookExt != "fb2" {
+			if extractor.IsDownloadOnlyExt(bookExt) {
+				writeError(w, http.StatusBadRequest, "Формат "+bookExt+" только для скачивания или открытия во внешнем приложении. Конвертация в EPUB не поддерживается.")
+				return
+			}
 			writeError(w, http.StatusBadRequest, "Конвертация в EPUB поддерживается только для формата FB2. Скачайте файл в оригинальном формате")
 			return
 		}
@@ -1334,6 +1862,29 @@ func (s *Server) handleStreamAudio(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	sourceID, _ := strconv.ParseInt(r.URL.Query().Get("source_id"), 10, 64)
+	if sourceID > 0 {
+		src, otherBook, err := s.resolveBookSource(id, sourceID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if otherBook {
+			writeError(w, http.StatusNotFound, "book source not found")
+			return
+		}
+		if src != nil {
+			// A specific audio source was chosen: scope the track list to
+			// that torrent (stale ids fall through to the full list).
+			filtered := tracks[:0]
+			for _, t := range tracks {
+				if t.TorrentHash == src.TorrentHash {
+					filtered = append(filtered, t)
+				}
+			}
+			tracks = filtered
+		}
+	}
 	if trackIdx >= len(tracks) {
 		writeError(w, http.StatusNotFound, "audio track not found")
 		return
@@ -1390,6 +1941,39 @@ func (s *Server) handleBookPlaylist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	sourceID, _ := strconv.ParseInt(r.URL.Query().Get("source_id"), 10, 64)
+	if sourceID > 0 {
+		src, otherBook, err := s.resolveBookSource(id, sourceID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if otherBook {
+			writeError(w, http.StatusNotFound, "book source not found")
+			return
+		}
+		if src != nil {
+			// A specific audio source was chosen: list only the tracks that
+			// belong to that torrent (stale ids fall through to the full list).
+			tracks, err := s.DB.GetBookAudioTracks(id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			filtered := tracks[:0]
+			for _, t := range tracks {
+				if t.TorrentHash == src.TorrentHash {
+					filtered = append(filtered, t)
+				}
+			}
+			if len(filtered) == 0 {
+				writeError(w, http.StatusNotFound, "audiobook tracks not found")
+				return
+			}
+			s.writePlaylist(w, r, id, filtered)
+			return
+		}
+	}
 	tracks, err := s.DB.GetBookAudioTracks(id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -1399,7 +1983,10 @@ func (s *Server) handleBookPlaylist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "audiobook tracks not found")
 		return
 	}
+	s.writePlaylist(w, r, id, tracks)
+}
 
+func (s *Server) writePlaylist(w http.ResponseWriter, r *http.Request, id int64, tracks []db.AudioTrack) {
 	baseURL := requestBaseURL(r)
 	tokenQuery := ""
 	if cfg := s.authConfig(); cfg.Enabled && cfg.Token != "" {
@@ -1411,10 +1998,10 @@ func (s *Server) handleBookPlaylist(w http.ResponseWriter, r *http.Request) {
 	for i, track := range tracks {
 		title := strings.TrimSpace(track.Title)
 		if title == "" {
-			title = fmt.Sprintf("Р“Р»Р°РІР° %d", i+1)
+			title = fmt.Sprintf("\u0413\u043b\u0430\u0432\u0430 %d", i+1)
 		}
 		title = strings.NewReplacer("\r", " ", "\n", " ").Replace(title)
-		fmt.Fprintf(w, "#EXTINF:-1,Р“Р»Р°РІР° %d - %s\n%s/api/books/%d/audio/%d/stream.%s%s\n",
+		fmt.Fprintf(w, "#EXTINF:-1,\u0413\u043b\u0430\u0432\u0430 %d - %s\n%s/api/books/%d/audio/%d/stream.%s%s\n",
 			i+1, title, baseURL, id, i, strings.ToLower(track.Ext), tokenQuery)
 	}
 }
@@ -1462,6 +2049,68 @@ func (s *Server) handleOpenLocal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid book id")
 		return
 	}
+	sourceID, _ := strconv.ParseInt(r.URL.Query().Get("source_id"), 10, 64)
+
+	if sourceID > 0 {
+		src, otherBook, err := s.resolveBookSource(id, sourceID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if otherBook {
+			writeError(w, http.StatusNotFound, "book source not found")
+			return
+		}
+		if src != nil {
+			var (
+				path    string
+				cleanup = func() {}
+			)
+			if src.ArchiveName != "" {
+				if s.Shelf == nil {
+					writeError(w, http.StatusServiceUnavailable, "shelf service is not configured")
+					return
+				}
+				var matErr error
+				path, _, cleanup, matErr = s.Shelf.MaterializeSource(r.Context(), id, sourceID)
+				if matErr != nil {
+					if errors.Is(matErr, sql.ErrNoRows) {
+						writeError(w, http.StatusNotFound, "book source not found")
+						return
+					}
+					if r.Context().Err() != nil {
+						return
+					}
+					writeError(w, http.StatusInternalServerError, sourceErrorMessage(matErr))
+					return
+				}
+			} else {
+				if s.Mgr == nil {
+					writeError(w, http.StatusServiceUnavailable, "torrent manager is not configured")
+					return
+				}
+				var dlErr error
+				path, dlErr = s.Mgr.EnsureFileDownloaded(r.Context(), src.TorrentHash, src.FileName)
+				if dlErr != nil {
+					if r.Context().Err() != nil {
+						return
+					}
+					writeError(w, http.StatusInternalServerError, dlErr.Error())
+					return
+				}
+			}
+			defer cleanup()
+			s.notifyShelfChange(id)
+			if err := extractor.OpenInSystemReader(path); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path})
+			return
+		}
+		// Stale or missing source id: fall back to the default fetch path.
+	}
+
 	// Opening a book may take a while for a fresh archive; keep the download
 	// alive even if the browser gives up waiting.
 	item, err := s.fetches.wait(context.WithoutCancel(r.Context()), id)
@@ -1501,6 +2150,9 @@ type shelfJSON struct {
 	AddedAt     time.Time `json:"added_at"`
 	Book        bookJSON  `json:"book"`
 
+	SearchSnippet string `json:"search_snippet,omitempty"`
+	SearchField   string `json:"search_field,omitempty"`
+
 	AudioStatus   string  `json:"audio_status,omitempty"`
 	AudioProgress float64 `json:"audio_progress,omitempty"`
 	AudioDone     int64   `json:"audio_done_bytes,omitempty"`
@@ -1514,7 +2166,7 @@ func toShelfJSON(it db.ShelfItem) shelfJSON {
 		Annotation: it.Annotation, Publisher: it.Publisher, City: it.City,
 		PubYear: it.PubYear, ISBN: it.ISBN, Translators: it.Translators,
 		HasCover: it.HasCover, AddedAt: it.AddedAt,
-		Book: toBookJSON(it.Book),
+		Book: toBookJSON(it.Book, true),
 	}
 	// The cover endpoint extracts covers on demand (disk cache, my_books file,
 	// audio folder, lazy torrent), so always advertise the stable book URL.
@@ -1528,10 +2180,24 @@ func (s *Server) handleListShelf(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := make([]shelfJSON, 0, len(items))
-	for i := range items {
-		s.attachLiveSources(&items[i].Book)
-		item := toShelfJSON(items[i])
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	matches := make([]shelfSearchResult, 0, len(items))
+	if query == "" {
+		for i := range items {
+			matches = append(matches, shelfSearchResult{item: items[i]})
+		}
+	} else {
+		matches = searchShelfItems(items, query)
+	}
+	out := make([]shelfJSON, 0, len(matches))
+	for i := range matches {
+		entry := &matches[i]
+		s.attachLiveSources(&entry.item.Book)
+		item := toShelfJSON(entry.item)
+		if query != "" {
+			item.SearchSnippet = entry.snippet
+			item.SearchField = entry.field
+		}
 		status := s.audioStatus(item.BookID)
 		item.AudioStatus = status.Status
 		item.AudioProgress = status.Progress
@@ -1540,7 +2206,7 @@ func (s *Server) handleListShelf(w http.ResponseWriter, r *http.Request) {
 		item.OfflineAudio = status.Status == "ready"
 		out = append(out, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "query": query})
 }
 
 func (s *Server) handleDeleteShelf(w http.ResponseWriter, r *http.Request) {
@@ -1571,7 +2237,6 @@ func (s *Server) handleDeleteShelf(w http.ResponseWriter, r *http.Request) {
 	}
 	writeError(w, http.StatusNotFound, "shelf item not found")
 }
-
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if s.MCP == nil {

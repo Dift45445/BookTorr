@@ -32,9 +32,11 @@ export function PageHead({
 export function EmptyState({
   title,
   children,
+  actions,
 }: {
   title: string;
   children?: React.ReactNode;
+  actions?: React.ReactNode;
 }) {
   return (
     <Card view="outlined" className="bt-empty">
@@ -44,6 +46,7 @@ export function EmptyState({
           {children}
         </Text>
       ) : null}
+      {actions ? <div className="bt-empty-actions">{actions}</div> : null}
     </Card>
   );
 }
@@ -92,6 +95,7 @@ export function SettingRow({
   icon,
   onClick,
   control,
+  stack,
 }: {
   title: React.ReactNode;
   subtitle?: React.ReactNode;
@@ -99,6 +103,8 @@ export function SettingRow({
   icon?: React.ReactNode;
   onClick?: () => void;
   control?: React.ReactNode;
+  /** On phones, move the control below the text instead of squeezing it. */
+  stack?: boolean;
 }) {
   const body = (
     <div className="settings-row-inner">
@@ -130,7 +136,9 @@ export function SettingRow({
   if (onClick) {
     return (
       <div
-        className="settings-row settings-row--clickable"
+        className={
+          'settings-row settings-row--clickable' + (stack ? ' settings-row--stack' : '')
+        }
         role="button"
         tabIndex={0}
         onClick={onClick}
@@ -145,7 +153,7 @@ export function SettingRow({
       </div>
     );
   }
-  return <div className="settings-row">{body}</div>;
+  return <div className={'settings-row' + (stack ? ' settings-row--stack' : '')}>{body}</div>;
 }
 
 export function SettingsSection({

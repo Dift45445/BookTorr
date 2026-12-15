@@ -11,7 +11,7 @@ $b = (Get-FileHash $apkSo -Algorithm SHA256).Hash
 if ($a -eq $b) { Write-Host "SO_MATCH_OK $a" } else { Write-Host "SO_MISMATCH jni=$a apk=$b"; exit 1 }
 
 $dist = "C:\Users\sofya\Desktop\booktorr\dist"
-$names = @("booktorr.exe", "booktorr-linux-amd64", "booktorr-linux-arm64", "booktorr-linux-armv7", "booktorr.apk")
+$names = @("booktorr.exe", "booktorr-linux-amd64", "booktorr-linux-arm64", "booktorr-linux-armv7", "booktorr-linux-arm", "booktorr.apk", "libbooktorr.so")
 $lines = @()
 foreach ($n in $names) {
     $p = Join-Path $dist $n

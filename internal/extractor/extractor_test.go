@@ -378,4 +378,31 @@ func TestMIMEForExt(t *testing.T) {
 	if got := MIMEForExt("epub"); got != "application/epub+zip" {
 		t.Errorf("epub mime = %q", got)
 	}
+	if got := MIMEForExt("azw3"); got != "application/vnd.amazon.ebook" {
+		t.Errorf("azw3 mime = %q", got)
+	}
+	if got := MIMEForExt(".mobi"); got != "application/x-mobipocket-ebook" {
+		t.Errorf("mobi mime = %q", got)
+	}
+	if got := MIMEForExt("djvu"); got != "image/vnd.djvu" {
+		t.Errorf("djvu mime = %q", got)
+	}
+	if got := MIMEForExt("azw3"); got != "application/vnd.amazon.ebook" {
+		t.Errorf("azw3 mime = %q", got)
+	}
+	if got := IsDownloadOnlyExt("azw3"); !got {
+		t.Errorf("azw3 should be download-only")
+	}
+	if got := IsDownloadOnlyExt("mobi"); !got {
+		t.Errorf("mobi should be download-only")
+	}
+	if got := IsDownloadOnlyExt("djvu"); !got {
+		t.Errorf("djvu should be download-only")
+	}
+	if got := IsDownloadOnlyExt("fb2"); got {
+		t.Errorf("fb2 should not be download-only")
+	}
+	if got := IsDownloadOnlyExt("epub"); got {
+		t.Errorf("epub should not be download-only")
+	}
 }

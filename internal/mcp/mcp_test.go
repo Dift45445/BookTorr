@@ -125,6 +125,77 @@ func TestMCPStdioAndHTTPSSE(t *testing.T) {
 	}
 }
 
+func TestMCPRootTorrentFilterIncludesChildren(t *testing.T) {
+	database, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+
+	rootHash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	childHash := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	rootID, err := database.InsertTorrent(rootHash, "root.torrent", 0)
+	if err != nil {
+		t.Fatalf("root torrent: %v", err)
+	}
+	childID, err := database.InsertTorrent(childHash, "child.torrent", rootID)
+	if err != nil {
+		t.Fatalf("child torrent: %v", err)
+	}
+	if _, err := database.Exec(`
+		INSERT INTO books(id,dedup_hash,title,authors,series) VALUES
+		  (1,'root-book','Root Book','Root Author','Root Series'),
+		  (2,'child-book','Child Book','Child Author','Child Series');
+		INSERT INTO book_sources(book_id,torrent_id,file_name,ext,file_size) VALUES
+		  (1,?,'root.fb2','fb2',100),
+		  (2,?,'child.fb2','fb2',100);
+		INSERT INTO genres_dict(id,code) VALUES (1,'sf'),(2,'det');
+		INSERT INTO book_genres(book_id,genre_id) VALUES (1,1),(2,2);
+		INSERT INTO series_dict(id,name) VALUES (1,'Root Series'),(2,'Child Series');
+		INSERT INTO book_series(book_id,series_id,ser_no) VALUES (1,1,1),(2,2,1)`,
+		rootID, childID); err != nil {
+		t.Fatalf("seed catalog: %v", err)
+	}
+
+	srv := New(database, nil, nil)
+	search := callTool(t, srv, "search_books", map[string]any{"torrent_hash": rootHash})
+	if total, _ := search["total"].(float64); total != 2 {
+		t.Fatalf("search_books root total = %v, want 2: %+v", search["total"], search)
+	}
+	searchTitles := map[string]bool{}
+	for _, item := range search["books"].([]any) {
+		searchTitles[fmt.Sprint(item.(map[string]any)["title"])] = true
+	}
+	for _, title := range []string{"Root Book", "Child Book"} {
+		if !searchTitles[title] {
+			t.Errorf("search_books root filter missing %q: %+v", title, searchTitles)
+		}
+	}
+
+	cases := []struct {
+		section string
+		names   []string
+	}{
+		{"genres", []string{"sf", "det"}},
+		{"authors", []string{"Root Author", "Child Author"}},
+		{"series", []string{"Root Series", "Child Series"}},
+	}
+	for _, tc := range cases {
+		res := callTool(t, srv, "browse_catalog", map[string]any{
+			"section": tc.section, "torrent_hash": rootHash,
+		})
+		got := map[string]bool{}
+		for _, item := range res["items"].([]any) {
+			got[fmt.Sprint(item.(map[string]any)["name"])] = true
+		}
+		for _, name := range tc.names {
+			if !got[name] {
+				t.Errorf("browse_catalog %s root filter missing %q: %+v", tc.section, name, got)
+			}
+		}
+	}
+}
+
 func newTestServer(t *testing.T) (*Server, int64) {
 	t.Helper()
 	base := t.TempDir()
@@ -133,7 +204,7 @@ func newTestServer(t *testing.T) (*Server, int64) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { database.Close() })
-	torrentID, err := database.InsertTorrent("mcp-test-hash", "test")
+	torrentID, err := database.InsertTorrent("mcp-test-hash", "test", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

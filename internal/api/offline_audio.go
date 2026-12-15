@@ -44,6 +44,20 @@ func newAudioJobStore() *audioJobStore {
 	return &audioJobStore{jobs: make(map[int64]*audioJob)}
 }
 
+func (st *audioJobStore) hasActive() bool {
+	if st == nil {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, job := range st.jobs {
+		if job != nil && (job.Status == "queued" || job.Status == "downloading") {
+			return true
+		}
+	}
+	return false
+}
+
 func (st *audioJobStore) get(bookID int64) *audioJob {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -283,6 +297,7 @@ func (s *Server) runAudioDownload(ctx context.Context, job *audioJob, tracks []d
 		s.finishAudioJob(bookID, tempDir, err)
 		return
 	}
+	s.shelfCoverStep(bookID)
 	s.audioJobs.update(bookID, func(j *audioJob) {
 		j.Status = "ready"
 		j.Progress = 1

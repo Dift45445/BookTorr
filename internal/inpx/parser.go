@@ -238,7 +238,7 @@ func parseInpEach(zf *zip.File, archiveName string, fi fieldIndex, batchSize int
 		lang := strings.TrimSpace(safeGet(parts, fi.lang))
 
 		batch = append(batch, db.BookInsert{
-			DedupHash:   db.DedupHash(title, authors, series, serno, lang, ext),
+			DedupHash:   db.DedupHash(title, authors, series, serno, lang),
 			ArchiveName: archiveName,
 			FileName:    strings.TrimSpace(safeGet(parts, fi.file)),
 			Ext:         ext,

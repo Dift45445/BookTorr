@@ -3,6 +3,7 @@ package db
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -36,20 +37,24 @@ func PrimaryAuthor(authors string) string {
 	return NormalizeText(first)
 }
 
+// AuthorKey returns an order-insensitive identity for an author list: every
+// normalized word is sorted, so "Стругацкий, Аркадий", "Аркадий Стругацкий"
+// and "Стругацкий Аркадий" all collapse to the same key.
+func AuthorKey(authors string) string {
+	words := strings.Fields(NormalizeText(authors))
+	sort.Strings(words)
+	return strings.Join(words, " ")
+}
+
 // DedupHash builds the stable cross-torrent identity of a work.
 //
-// The key deliberately excludes the file size and archive name: the same work
-// can be packaged differently in two torrents and still be one catalog card.
-// sha1(lower(trim(title))|lower(trim(first_author))|lower(trim(series))|
-// series_no|lower(trim(lang))|lower(trim(ext)))
-func DedupHash(title, authors, series string, seriesNo int, lang, ext string) string {
-	firstAuthor := strings.TrimSpace(strings.SplitN(authors, ",", 2)[0])
-	key := strings.ToLower(strings.TrimSpace(title)) + "|" +
-		strings.ToLower(firstAuthor) + "|" +
-		strings.ToLower(strings.TrimSpace(series)) + "|" +
-		strconv.Itoa(seriesNo) + "|" +
-		strings.ToLower(strings.TrimSpace(lang)) + "|" +
-		strings.ToLower(strings.TrimSpace(ext))
+// The key is the normalized title plus the order-insensitive author key. File
+// size, archive name, extension, series, series number and language are
+// deliberately excluded: the same work can be packaged differently, and INPX
+// catalogs fill series/lang while plain folder torrents cannot, so including
+// them would split one work into several cards.
+func DedupHash(title, authors, series string, seriesNo int, lang string) string {
+	key := NormalizeText(title) + "|" + AuthorKey(authors)
 	sum := sha1.Sum([]byte(key))
 	return hex.EncodeToString(sum[:])
 }

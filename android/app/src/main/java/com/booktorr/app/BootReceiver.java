@@ -20,9 +20,8 @@ public class BootReceiver extends BroadcastReceiver {
         SharedPreferences prefs = context.getSharedPreferences(
                 BookTorrService.PREFS, Context.MODE_PRIVATE);
         if (!prefs.getBoolean(BookTorrService.KEY_AUTO_START, false)) return;
-        boolean remote = prefs.getBoolean(BookTorrService.KEY_REMOTE_MODE, false);
-        boolean stopLocal = prefs.getBoolean(BookTorrService.KEY_STOP_LOCAL, false);
-        if (remote && stopLocal) return;
+        if (!BookTorrService.isBackgroundServerEnabled(context)) return;
+        if (!BookTorrService.shouldUseLocalServer(context)) return;
         ContextCompat.startForegroundService(context,
                 new Intent(context, BookTorrService.class));
     }

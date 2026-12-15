@@ -1,4 +1,4 @@
-import type {Book, ShelfItem, Torrent} from './types';
+import type {Book, BookSource, ShelfItem, Torrent} from './types';
 
 export function fmtBytes(value: number | null | undefined): string {
   let n = Number(value) || 0;
@@ -34,13 +34,70 @@ export function bookExt(book: Book): string {
 }
 
 export function bookFormats(book: Book): string[] {
-  const formats = new Set<string>();
-  if (book.ext) formats.add(bookExt(book));
+  const order: string[] = [];
+  const seen = new Set<string>();
+  const push = (ext: string) => {
+    const e = ext.replace(/^\./, '').toLowerCase();
+    if (!e || seen.has(e)) return;
+    seen.add(e);
+    order.push(e);
+  };
+  // Text formats first (the card's default is reading), audio last.
   (book.sources || []).forEach((src) => {
-    if (src.ext) formats.add(String(src.ext).replace(/^\./, '').toLowerCase());
+    if (src.ext && !isAudioExt(src.ext)) push(src.ext);
   });
-  formats.delete('');
-  return Array.from(formats);
+  if (book.ext && !isAudioExt(book.ext)) push(book.ext);
+  (book.sources || []).forEach((src) => {
+    if (src.ext && isAudioExt(src.ext)) push('audio');
+  });
+  if (isAudioExt(book.ext)) push('audio');
+  return order;
+}
+
+export function isAudioExt(ext: string): boolean {
+  return ['mp3', 'm4b', 'm4a', 'ogg', 'opus', 'flac'].includes(ext.replace(/^\./, '').toLowerCase());
+}
+
+// bookFormatBadge is the compact catalog badge: "EPUB +2" (the count of extra
+// formats beyond the first one). Audio is not a download format and is shown
+// by its own "♪ Аудио" label, so it is excluded here.
+export function bookFormatBadge(book: Book): string {
+  const formats = bookFormats(book).filter((f) => !isAudioExt(f));
+  if (formats.length === 0) return '';
+  if (formats.length === 1) return formats[0].toUpperCase();
+  return formats[0].toUpperCase() + ' +' + (formats.length - 1);
+}
+
+// bookDefaultSource picks the source_id the UI actions should pin: the first
+// text source, or the first audio source when the card has no text formats.
+export function bookDefaultSource(book: Book): number {
+  const sources = book.sources || [];
+  let text: BookSource | undefined;
+  let audio: BookSource | undefined;
+  for (const src of sources) {
+    if (!src.ext) continue;
+    if (isAudioExt(src.ext)) {
+      if (!audio) audio = src;
+    } else if (!text) {
+      text = src;
+    }
+  }
+  return (text || audio || sources[0] || {source_id: 0}).source_id;
+}
+
+// bookSourceForExt returns the physical source for a requested format. It is
+// used by the collection dialog so a row-level format choice matches the file
+// that will be fetched.
+export function bookSourceForExt(book: Book, ext: string): number {
+  const want = String(ext || '').replace(/^\./, '').toLowerCase();
+  if (want) {
+    const wantAudio = want === 'audio';
+    for (const src of book.sources || []) {
+      const current = String(src.ext || '').replace(/^\./, '').toLowerCase();
+      if (wantAudio ? isAudioExt(current) : current === want) return src.source_id;
+    }
+  }
+  return bookDefaultSource(book);
 }
 
 export function hasAudio(book: Book): boolean {

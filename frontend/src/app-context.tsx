@@ -30,11 +30,17 @@ import {
 import {bridge, callBridge, isAndroidApp, loadNativePrefs, type NativePrefs} from './bridge';
 import {setUIPrefs, uiPrefs, type UIPrefs} from './prefs';
 import type {
+  AppVersion,
   AudioStatus,
   Book,
   BookListResponse,
   CatalogData,
   CatalogView,
+  Collection,
+  CollectionFetchItem,
+  CollectionFetchJob,
+  CollectionFetchStart,
+  CollectionListResponse,
   FavoriteAuthor,
   SearchPreset,
   SearchState,
@@ -43,6 +49,11 @@ import type {
   ShelfItem,
   Torrent,
   TorrentsResponse,
+  TorrentUpdateApply,
+  TorrentUpdatePreview,
+  UpdateCheck,
+  UpdateDownload,
+  UpdateStatusResponse,
 } from './types';
 import {fmtBytes} from './utils';
 
@@ -70,6 +81,7 @@ export interface FetchJob {
 
 export interface AuthPayload {
   enabled: boolean;
+  authLocal?: boolean;
   localUser: string;
   localPass: string;
   remoteUser: string;
@@ -86,8 +98,20 @@ export interface AppContextValue {
   searchData: BookListResponse | null;
   searchLoading: boolean;
   searchError: string;
+  collections: Collection[];
+  collectionsLoading: boolean;
+  collectionJobs: Record<string, CollectionFetchJob>;
+  shelfCollectionsVersion: number;
   loadSearch: (next?: SearchState) => Promise<void>;
   runSearch: (next: SearchState) => Promise<void>;
+  startCollectionFetch: (
+    collectionId: number,
+    bookIds?: number[],
+    items?: CollectionFetchItem[],
+    options?: {addToShelf?: boolean},
+  ) => Promise<CollectionFetchStart>;
+  startLiveLibImport: (importId: string) => Promise<CollectionFetchStart>;
+  cancelCollectionFetch: (jobId: string) => Promise<void>;
   favorites: Book[];
   loadFavorites: () => Promise<void>;
   favoriteAuthors: FavoriteAuthor[];
@@ -97,13 +121,14 @@ export interface AppContextValue {
   removeFavoriteAuthor: (name: string) => Promise<void>;
   shelf: ShelfItem[];
   loadShelf: () => Promise<void>;
+  updateShelfOrder: (bookIds: number[]) => Promise<void>;
   torrents: Torrent[];
   cacheBytes: number;
   dbBytes: number;
   loadTorrents: () => Promise<void>;
   presets: SearchPreset[];
   loadPresets: () => Promise<void>;
-  savePreset: (name: string) => Promise<void>;
+  savePreset: (name: string) => Promise<number>;
   deletePreset: (id: number) => Promise<void>;
   applyPreset: (id: number) => Promise<void>;
   catalog: CatalogData;
@@ -131,23 +156,45 @@ export interface AppContextValue {
   nativePrefs: NativePrefs;
   setNativePref: (patch: Partial<NativePrefs>) => void;
   isAndroid: boolean;
+  versionInfo: AppVersion | null;
+  updateCheck: UpdateCheck | null;
+  updateDownload: UpdateDownload | null;
+  updateChecking: boolean;
+  updateBusy: boolean;
+  checkForUpdates: (silent?: boolean) => Promise<void>;
+  downloadUpdate: () => Promise<void>;
+  applyUpdate: () => Promise<void>;
   fetchJobs: Record<number, FetchJob>;
   audioStatuses: Record<number, AudioStatus>;
   toggleFavorite: (book: Book) => Promise<void>;
   rateBook: (book: Book, rating: number) => Promise<void>;
-  fetchBook: (book: Book) => Promise<void>;
-  openBook: (bookId: number) => Promise<void>;
+  fetchBook: (book: Book, sourceID?: number) => Promise<boolean>;
+  openBook: (bookId: number, sourceID?: number) => Promise<void>;
   removeShelf: (item: ShelfItem) => Promise<void>;
   addMagnet: (uri: string) => Promise<boolean>;
   uploadTorrent: (file: File) => Promise<boolean>;
-  deleteTorrent: (hash: string) => Promise<void>;
+  deleteTorrent: (
+    hash: string,
+    children?: number,
+    options?: {purge?: boolean; skipConfirm?: boolean},
+  ) => Promise<{
+    ok: boolean;
+    deletedChildren?: number;
+    dbBefore?: number;
+    dbAfter?: number;
+    cacheBefore?: number;
+    cacheAfter?: number;
+    vacuumError?: string;
+  }>;
   setTorrentPriority: (hash: string, priority: number) => Promise<void>;
   clearCache: () => Promise<void>;
   vacuum: () => Promise<void>;
   attachInpx: (hash: string, file: File) => Promise<void>;
   replaceTorrent: (hash: string, magnet: string, file: File | null) => Promise<void>;
-  copyPlaylist: (bookId: number) => Promise<void>;
-  openPlaylistUrl: (bookId: number) => void;
+  previewTorrentUpdate: (hash: string, file: File) => Promise<TorrentUpdatePreview>;
+  applyTorrentUpdate: (hash: string, file: File, action: 'attach' | 'replace', absorbedChildren: string[], deleteAbsorbed: boolean) => Promise<TorrentUpdateApply>;
+  copyPlaylist: (bookId: number, sourceID?: number) => Promise<void>;
+  openPlaylistUrl: (bookId: number, sourceID?: number) => void;
   saveOfflineAudio: (bookId: number) => Promise<void>;
   deleteOfflineAudio: (bookId: number) => Promise<void>;
   openShelfFolder: () => Promise<void>;
@@ -155,6 +202,9 @@ export interface AppContextValue {
   importShelfFile: (file: File) => Promise<void>;
   runSpeedtest: () => Promise<void>;
   speedtestResult: string;
+  speedtestMbps: number;
+  restartServer: () => Promise<void>;
+  stopServer: () => Promise<void>;
   submitServerURL: (raw: string) => Promise<void>;
   submitAuth: (payload: AuthPayload) => Promise<void>;
   reconnect: () => void;
@@ -176,8 +226,11 @@ export function blankSearch(overrides: Partial<SearchState> = {}): SearchState {
       lang: '',
       torrentHash: '',
       contentType: 'all' as const,
-      sort: '',
+      sort: 'relevance',
       favorite: false,
+      year: 0,
+      minRate: 0,
+      ext: '',
       page: 1,
       pageSize: 24,
     },
@@ -198,6 +251,10 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   const [searchData, setSearchData] = useState<BookListResponse | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState('');
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [collectionsLoading, setCollectionsLoading] = useState(false);
+  const [collectionJobs, setCollectionJobs] = useState<Record<string, CollectionFetchJob>>({});
+  const [shelfCollectionsVersion, setShelfCollectionsVersion] = useState(0);
   const [favorites, setFavorites] = useState<Book[]>([]);
   const [favoriteAuthors, setFavoriteAuthors] = useState<FavoriteAuthor[]>([]);
   const [newReleases, setNewReleases] = useState<Book[]>([]);
@@ -214,6 +271,11 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   const [catalogOpen, setCatalogOpenState] = useState(false);
   const [catalogQuery, setCatalogQueryState] = useState('');
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [versionInfo, setVersionInfo] = useState<AppVersion | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheck | null>(null);
+  const [updateDownload, setUpdateDownload] = useState<UpdateDownload | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateBusy, setUpdateBusy] = useState(false);
   const [connectionError, setConnectionError] = useState(false);
   const [connection, setConnection] = useState<'connecting' | 'online' | 'offline' | 'remote'>(
     'connecting',
@@ -223,6 +285,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   const [fetchJobs, setFetchJobs] = useState<Record<number, FetchJob>>({});
   const [audioStatuses, setAudioStatuses] = useState<Record<number, AudioStatus>>({});
   const [speedtestResult, setSpeedtestResult] = useState('');
+  const [speedtestMbps, setSpeedtestMbps] = useState(0);
   const [confirmState, setConfirmState] = useState<ConfirmState>(EMPTY_CONFIRM);
 
   const confirmResolver = useRef<((value: boolean) => void) | null>(null);
@@ -231,6 +294,8 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   const catalogModeRef = useRef(catalogMode);
   const catalogOpenRef = useRef(catalogOpen);
   const searchSeq = useRef(0);
+  const collectionsSeq = useRef(0);
+  const completedCollectionJobs = useRef<Set<string>>(new Set());
   const catalogPending = useRef(false);
   const audioPollers = useRef<Record<number, number>>({});
   const nativePrefsRef = useRef(nativePrefs);
@@ -324,6 +389,93 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     }
   }, [showError]);
 
+  const checkForUpdates = useCallback(
+    async (silent = false) => {
+      setUpdateChecking(true);
+      try {
+        const info = await api<AppVersion>('/api/version');
+        setVersionInfo(info);
+        const check = await api<UpdateCheck>('/api/update/check');
+        setUpdateCheck(check);
+        localStorage.setItem('booktorr.updateCheckedAt', String(Date.now()));
+        if (check.error) {
+          if (!silent) toast(check.error, 'danger', 6000);
+        } else if (check.available) {
+          toast(
+            'Доступно обновление BookTorr ' + (check.latest_version || ''),
+            'info',
+            silent ? 8000 : 5000,
+          );
+        } else if (!silent) {
+          toast('У вас последняя версия BookTorr', 'success', 4000);
+        }
+      } catch (err) {
+        const message = errorMessage(err);
+        setUpdateCheck({
+          current_version: versionInfo?.version || '',
+          current_channel: versionInfo?.channel || '',
+          platform: versionInfo?.platform || '',
+          available: false,
+          error: message,
+        });
+        if (!silent) toast(message, 'danger', 6000);
+      } finally {
+        setUpdateChecking(false);
+      }
+    },
+    [toast, versionInfo],
+  );
+
+  const downloadUpdate = useCallback(async () => {
+    setUpdateBusy(true);
+    try {
+      const first = await api<UpdateDownload>('/api/update/download', {method: 'POST'});
+      setUpdateDownload(first);
+      for (let i = 0; i < 900; i++) {
+        await new Promise((resolve) => window.setTimeout(resolve, 700));
+        const state = await api<UpdateStatusResponse>('/api/update/status');
+        setUpdateDownload(state.download);
+        setUpdateCheck(state.check);
+        if (state.download.status === 'ready') {
+          toast('Обновление скачано и проверено', 'success', 5000);
+          return;
+        }
+        if (state.download.status === 'error') {
+          toast(state.download.error || 'Не удалось скачать обновление', 'danger', 7000);
+          return;
+        }
+      }
+      toast('Скачивание обновления занимает слишком много времени', 'danger', 7000);
+    } catch (err) {
+      toast(errorMessage(err), 'danger', 7000);
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, [toast]);
+
+  const applyUpdate = useCallback(async () => {
+    if (!updateDownload || updateDownload.status !== 'ready') {
+      toast('Сначала скачайте обновление', 'warning', 5000);
+      return;
+    }
+    setUpdateBusy(true);
+    try {
+      if (isAndroid) {
+        if (!updateDownload.path) throw new Error('путь к APK не получен');
+        callBridge('installUpdate', updateDownload.path);
+        toast('Открыт системный установщик — подтвердите обновление', 'info', 7000);
+        return;
+      }
+      await api('/api/update/apply', {method: 'POST'});
+      toast('BookTorr перезапускается для установки обновления…', 'info', 8000);
+      window.setTimeout(() => window.location.reload(), 6000);
+    } catch (err) {
+      toast(errorMessage(err), 'danger', 7000);
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, [isAndroid, toast, updateDownload]);
+
   const putSettings = useCallback(
     async (payload: Record<string, unknown>) => {
       const data = await api<Settings>('/api/settings', {method: 'PUT', body: payload});
@@ -337,6 +489,36 @@ export function AppProvider({children}: {children: React.ReactNode}) {
         if (remote) applyRemoteConfig({...remote, token});
       }
       return data;
+    },
+    [],
+  );
+
+  const loadCollections = useCallback(
+    async (params: URLSearchParams, total: number, seq: number) => {
+      if (total <= 0 || total > 2500) {
+        if (seq === searchSeq.current) {
+          setCollections([]);
+          setCollectionsLoading(false);
+        }
+        return;
+      }
+      const cseq = ++collectionsSeq.current;
+      const cp = new URLSearchParams(params);
+      cp.set('limit', '6');
+      cp.set('total', String(total));
+      try {
+        const data = await api<CollectionListResponse>('/api/collections?' + cp.toString());
+        if (cseq !== collectionsSeq.current || seq !== searchSeq.current) return;
+        setCollections(data.collections || []);
+      } catch (err) {
+        if (cseq === collectionsSeq.current && seq === searchSeq.current) {
+          setCollections([]);
+        }
+      } finally {
+        if (cseq === collectionsSeq.current && seq === searchSeq.current) {
+          setCollectionsLoading(false);
+        }
+      }
     },
     [],
   );
@@ -355,6 +537,9 @@ export function AppProvider({children}: {children: React.ReactNode}) {
       if (s.contentType) params.set('type', s.contentType);
       if (s.sort) params.set('sort', s.sort);
       if (s.favorite) params.set('favorite', '1');
+      if (s.year >= 1000) params.set('year', String(s.year));
+      if (s.minRate) params.set('min_rate', String(s.minRate));
+      if (s.ext) params.set('ext', s.ext);
       params.set('page', String(s.page));
       params.set('page_size', String(s.pageSize));
 
@@ -366,31 +551,43 @@ export function AppProvider({children}: {children: React.ReactNode}) {
         !s.lang &&
         !s.torrentHash &&
         !s.favorite &&
-        !s.contentType &&
-        !s.sort;
+        !(s.year >= 1000) &&
+        !s.minRate &&
+        !s.ext &&
+        s.contentType === 'all' &&
+        (!s.sort || s.sort === 'relevance');
       if (empty) {
+        ++collectionsSeq.current;
         if (seq === searchSeq.current) {
           setSearchData(null);
           setSearchLoading(false);
           setSearchError('');
+          setCollections([]);
+          setCollectionsLoading(false);
         }
         return;
       }
       setSearchLoading(true);
       setSearchError('');
+      setCollections([]);
+      setCollectionsLoading(true);
+      ++collectionsSeq.current;
       try {
         const data = await api<BookListResponse>('/api/books?' + params.toString());
         if (seq !== searchSeq.current) return;
         setSearchData(data);
+        void loadCollections(params, data.total, seq);
       } catch (err) {
         if (seq !== searchSeq.current) return;
         setSearchError(errorMessage(err));
+        setCollections([]);
+        setCollectionsLoading(false);
         showError(err);
       } finally {
         if (seq === searchSeq.current) setSearchLoading(false);
       }
     },
-    [showError],
+    [loadCollections, showError],
   );
 
   const runSearch = useCallback(
@@ -432,6 +629,33 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     }
   }, [showError]);
 
+  const updateShelfOrder = useCallback(
+    async (bookIds: number[]) => {
+      setShelf((prev) => {
+        const byId = new Map(prev.map((item) => [item.book_id, item]));
+        const next: ShelfItem[] = [];
+        for (const bookId of bookIds) {
+          const item = byId.get(bookId);
+          if (item) {
+            next.push(item);
+            byId.delete(bookId);
+          }
+        }
+        for (const item of prev) {
+          if (byId.has(item.book_id)) next.push(item);
+        }
+        return next;
+      });
+      try {
+        await api('/api/shelf/order', {method: 'PUT', body: {book_ids: bookIds}});
+      } catch (err) {
+        showError(err);
+        void loadShelf();
+      }
+    },
+    [loadShelf, showError],
+  );
+
   const loadTorrents = useCallback(async () => {
     try {
       const data = await api<TorrentsResponse>('/api/torrents');
@@ -453,7 +677,6 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   }, [showError]);
 
   const loadCatalog = useCallback(async () => {
-    if (!searchRef.current.torrentHash && !catalogOpenRef.current) return;
     if (catalogLoading) {
       catalogPending.current = true;
       return;
@@ -494,12 +717,8 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   }, []);
 
   const refreshCatalogForFilters = useCallback(async () => {
-    if (searchRef.current.torrentHash || catalogOpenRef.current) {
-      await loadCatalog();
-    } else {
-      clearCatalog();
-    }
-  }, [clearCatalog, loadCatalog]);
+    await loadCatalog();
+  }, [loadCatalog]);
 
   const openCatalogItem = useCallback(
     async (kind: 'author' | 'series' | 'genre', name: string) => {
@@ -607,10 +826,11 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   );
 
   const fetchBook = useCallback(
-    async (book: Book) => {
+    async (book: Book, sourceID?: number) => {
       setFetchJobs((prev) => ({...prev, [book.id]: {status: 'downloading', pct: 0, total: 0, done: 0}}));
       try {
-        await api('/api/books/' + book.id + '/fetch', {method: 'POST'});
+        const qs = sourceID ? '?source_id=' + sourceID : '';
+        await api('/api/books/' + book.id + '/fetch' + qs, {method: 'POST'});
         markOnShelf(book.id);
         setFetchJobs((prev) => {
           const next = {...prev};
@@ -619,6 +839,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
         });
         toast('Книга скачана в библиотеку на полке', 'success');
         await loadShelf();
+        return true;
       } catch (err) {
         setFetchJobs((prev) => {
           const next = {...prev};
@@ -626,13 +847,74 @@ export function AppProvider({children}: {children: React.ReactNode}) {
           return next;
         });
         showError(err);
+        return false;
       }
     },
     [loadShelf, markOnShelf, showError, toast],
   );
 
+  const startCollectionFetch = useCallback(
+    async (
+      collectionId: number,
+      bookIds: number[] = [],
+      items: CollectionFetchItem[] = [],
+      options: {addToShelf?: boolean} = {},
+    ) => {
+      const data = await api<CollectionFetchStart>(
+        '/api/collections/' + collectionId + '/fetch',
+        {
+          method: 'POST',
+          body: {book_ids: bookIds, items, add_to_shelf: Boolean(options.addToShelf)},
+        },
+      );
+      setCollectionJobs((prev) => ({
+        ...prev,
+        [data.job_id]: {
+          job_id: data.job_id,
+          collection_id: collectionId,
+          status: 'running',
+          total: data.total,
+          done: 0,
+          added: 0,
+          skipped: 0,
+          failed: 0,
+        },
+      }));
+      if (data.shelf_collection_id) {
+        setShelfCollectionsVersion((version) => version + 1);
+      }
+      return data;
+    },
+    [],
+  );
+
+  const startLiveLibImport = useCallback(async (importId: string) => {
+    const data = await api<CollectionFetchStart>('/api/shelf/import/livelib/start', {
+      method: 'POST',
+      body: {import_id: importId},
+    });
+    setCollectionJobs((prev) => ({
+      ...prev,
+      [data.job_id]: {
+        job_id: data.job_id,
+        collection_id: 0,
+        status: 'running',
+        total: data.total,
+        done: 0,
+        added: 0,
+        skipped: 0,
+        failed: 0,
+      },
+    }));
+    return data;
+  }, []);
+
+  const cancelCollectionFetch = useCallback(async (jobId: string) => {
+    await api('/api/collection-fetch/' + jobId + '/cancel', {method: 'POST'});
+  }, []);
+
   const openBook = useCallback(
-    async (bookId: number) => {
+    async (bookId: number, sourceID?: number) => {
       const item = shelf.find((it) => it.book && it.book.id === bookId);
       const apiBridge = bridge();
       if (apiBridge && item && item.local_path) {
@@ -647,7 +929,8 @@ export function AppProvider({children}: {children: React.ReactNode}) {
         }
       }
       try {
-        await api('/api/books/' + bookId + '/open-local', {method: 'POST'});
+        const qs = sourceID ? '?source_id=' + sourceID : '';
+        await api('/api/books/' + bookId + '/open-local' + qs, {method: 'POST'});
         toast('Открываем книгу в системной читалке', 'success');
       } catch (err) {
         showError(err);
@@ -738,23 +1021,82 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   );
 
   const deleteTorrent = useCallback(
-    async (hash: string) => {
-      const ok = await confirm({
-        title: 'Удалить раздачу?',
-        message: 'Книги на «Моей полке» останутся.',
-        confirmLabel: 'Удалить',
-        danger: true,
-      });
-      if (!ok) return;
+    async (
+      hash: string,
+      children?: number,
+      options?: {purge?: boolean; skipConfirm?: boolean},
+    ) => {
+      const purge = options?.purge === true;
+      const skipConfirm = options?.skipConfirm === true;
+      const branchCount = children || 0;
+      if (!skipConfirm) {
+        const lines: string[] = [];
+        if (branchCount > 0) {
+          lines.push('Будет удалено ' + branchCount + ' ' + pluralBranches(branchCount) + ' вместе с раздачей.');
+        }
+        lines.push(
+          purge
+            ? 'Каталог и кэш этой раздачи будут очищены, база данных сжата. Скачанные книги на «Моей полке» останутся.'
+            : 'Книги на «Моей полке» останутся.',
+        );
+        const ok = await confirm({
+          title: 'Удалить раздачу?',
+          message: lines.join('\n'),
+          confirmLabel: 'Удалить',
+          danger: true,
+        });
+        if (!ok) return {ok: false};
+      }
       const before = torrents;
       setTorrents((prev) => prev.filter((t) => t.info_hash !== hash));
       try {
-        await api('/api/torrents/' + encodeURIComponent(hash) + '?keep_shelf=1', {method: 'DELETE'});
-        toast('Раздача удалена, книги сохранены', 'success');
+        const query = '?keep_shelf=1' + (purge ? '&vacuum=1' : '');
+        const res = await api<{
+          ok: boolean;
+          deleted_children?: number;
+          db_before_bytes?: number;
+          db_after_bytes?: number;
+          cache_before_bytes?: number;
+          cache_after_bytes?: number;
+          vacuum_error?: string;
+        }>('/api/torrents/' + encodeURIComponent(hash) + query, {method: 'DELETE'});
+        let message = 'Раздача удалена';
+        if (res.deleted_children) {
+          message += ', удалено дополнений: ' + res.deleted_children;
+        }
+        if (purge) {
+          if (res.db_before_bytes !== undefined && res.db_after_bytes !== undefined) {
+            message += '; база: ' + fmtBytes(res.db_before_bytes) + ' → ' + fmtBytes(res.db_after_bytes);
+          }
+          if (
+            res.cache_before_bytes !== undefined &&
+            res.cache_after_bytes !== undefined &&
+            res.cache_before_bytes > res.cache_after_bytes
+          ) {
+            message += '; кэш: −' + fmtBytes(res.cache_before_bytes - res.cache_after_bytes);
+          }
+          if (res.vacuum_error) {
+            message += '; база не сжата: ' + res.vacuum_error;
+          }
+          message += '; скачанные книги сохранены';
+        } else {
+          message += ', книги сохранены';
+        }
+        toast(message, res.vacuum_error ? 'warning' : 'success', 8000);
         await loadTorrents();
+        return {
+          ok: true,
+          deletedChildren: res.deleted_children,
+          dbBefore: res.db_before_bytes,
+          dbAfter: res.db_after_bytes,
+          cacheBefore: res.cache_before_bytes,
+          cacheAfter: res.cache_after_bytes,
+          vacuumError: res.vacuum_error,
+        };
       } catch (err) {
         setTorrents(before);
         showError(err);
+        return {ok: false};
       }
     },
     [confirm, loadTorrents, showError, toast, torrents],
@@ -780,16 +1122,24 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     const ok = await confirm({
       title: 'Очистить кэш торрентов?',
       message:
-        'Все неактивные куски раздач будут удалены. Книги на полке останутся, при следующем чтении куски скачаются заново.',
+        'Все неактивные куски раздач будут удалены, прогресс раздач сбросится — это нормально. Книги на полке останутся, при следующем чтении куски скачаются заново.',
       confirmLabel: 'Очистить',
     });
     if (!ok) return;
     try {
-      const data = await api<{freed_bytes?: number; cache_bytes?: number; db_bytes?: number}>(
-        '/api/maintenance/clear-cache',
-        {method: 'POST'},
-      );
-      toast('Освобождено: ' + fmtBytes(data.freed_bytes || 0), 'success', 6000);
+      const data = await api<{
+        freed_bytes?: number;
+        cleared_bytes?: number;
+        cache_bytes?: number;
+        db_bytes?: number;
+      }>('/api/maintenance/clear-cache', {method: 'POST'});
+      const freed = data.freed_bytes || 0;
+      const cleared = data.cleared_bytes || 0;
+      const message =
+        cleared > freed
+          ? 'Очищено данных: ' + fmtBytes(cleared) + '; на диске освобождено: ' + fmtBytes(freed)
+          : 'Освобождено: ' + fmtBytes(freed);
+      toast(message, 'success', 6000);
       setCacheBytes(data.cache_bytes || 0);
       setDbBytes(data.db_bytes || 0);
       await loadTorrents();
@@ -837,6 +1187,33 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     [loadSearch, loadTorrents, toast],
   );
 
+  const previewTorrentUpdate = useCallback(
+    async (hash: string, file: File) => {
+      const fd = new FormData();
+      fd.append('file', file);
+      return api<TorrentUpdatePreview>('/api/torrents/' + encodeURIComponent(hash) + '/update-preview', {
+        method: 'POST',
+        body: fd,
+      });
+    },
+    [],
+  );
+
+  const applyTorrentUpdate = useCallback(
+    async (hash: string, file: File, action: 'attach' | 'replace', absorbedChildren: string[], deleteAbsorbed: boolean) => {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('action', action);
+      fd.append('absorbed_children', JSON.stringify(absorbedChildren));
+      fd.append('delete_absorbed', deleteAbsorbed ? '1' : '0');
+      return api<TorrentUpdateApply>('/api/torrents/' + encodeURIComponent(hash) + '/update-apply', {
+        method: 'POST',
+        body: fd,
+      });
+    },
+    [],
+  );
+
   const replaceTorrent = useCallback(
     async (hash: string, magnet: string, file: File | null) => {
       const fd = new FormData();
@@ -862,7 +1239,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     async (name: string) => {
       const s = searchRef.current;
       try {
-        await api<{id: number}>('/api/search-presets', {
+        const data = await api<{id: number}>('/api/search-presets', {
           method: 'POST',
           body: {
             name,
@@ -874,13 +1251,17 @@ export function AppProvider({children}: {children: React.ReactNode}) {
               lang: s.lang,
               torrentHash: s.torrentHash,
               contentType: s.contentType,
-              sort: s.sort,
+              sort: s.sort || 'relevance',
               favorite: s.favorite,
+              year: s.year || 0,
+              minRate: s.minRate || 0,
+              ext: s.ext || '',
             },
           },
         });
         toast('Пресет сохранён', 'success');
         await loadPresets();
+        return data.id;
       } catch (err) {
         showError(err);
         throw err;
@@ -925,8 +1306,11 @@ export function AppProvider({children}: {children: React.ReactNode}) {
         lang: String(filters.lang || ''),
         torrentHash,
         contentType: (filters.contentType as SearchState['contentType']) || 'all',
-        sort: String(filters.sort || ''),
+        sort: String(filters.sort || 'relevance') || 'relevance',
         favorite: !!filters.favorite,
+        year: Number(filters.year) || 0,
+        minRate: Number(filters.minRate) || 0,
+        ext: String(filters.ext || ''),
       });
       setSearch(next);
       setCatalogPrefix('');
@@ -939,8 +1323,9 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   );
 
   const copyPlaylist = useCallback(
-    async (bookId: number) => {
-      const url = new URL(assetURL('/api/books/' + bookId + '/playlist.m3u8'), window.location.origin)
+    async (bookId: number, sourceID?: number) => {
+      const qs = sourceID ? '?source_id=' + sourceID : '';
+      const url = new URL(assetURL('/api/books/' + bookId + '/playlist.m3u8' + qs), window.location.origin)
         .href;
       await copyText(url);
       toast('Стрим-ссылка скопирована', 'success');
@@ -949,8 +1334,9 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   );
 
   const openPlaylistUrl = useCallback(
-    (bookId: number) => {
-      const url = assetURL('/api/books/' + bookId + '/playlist.m3u8');
+    (bookId: number, sourceID?: number) => {
+      const qs = sourceID ? '?source_id=' + sourceID : '';
+      const url = assetURL('/api/books/' + bookId + '/playlist.m3u8' + qs);
       const api = bridge();
       if (isAndroid && api && typeof api.openAudio === 'function') {
         try {
@@ -1039,6 +1425,35 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   );
 
   const openShelfFolder = useCallback(async () => {
+    const apiBridge = bridge();
+    if (apiBridge && typeof apiBridge.openShelfFolder === 'function') {
+      try {
+        const result = String(apiBridge.openShelfFolder() || '');
+        if (result === 'EMPTY') {
+          toast(
+            'Скачанных книг пока нет — папка Download/BookTorr появится после первой загрузки',
+            'info',
+            6000,
+          );
+          return;
+        }
+        if (result.startsWith('FAILED')) {
+          const path = result.slice('FAILED:'.length) || 'Download/BookTorr';
+          toast(
+            'Не удалось открыть папку. Она находится в «' +
+              path +
+              '» — откройте вручную в файловом менеджере.',
+            'danger',
+            8000,
+          );
+          return;
+        }
+        toast('Открываю папку: ' + (result || 'Download/BookTorr'), 'success');
+        return;
+      } catch (err) {
+        console.error(err);
+      }
+    }
     try {
       const data = await api<{opened?: boolean; path?: string}>('/api/shelf/open-folder', {
         method: 'POST',
@@ -1128,9 +1543,11 @@ export function AppProvider({children}: {children: React.ReactNode}) {
       const mbps = (blob.size * 8) / seconds / 1e6;
       const text = mbs.toFixed(1) + ' МБ/с · ' + mbps.toFixed(0) + ' Мбит/с';
       setSpeedtestResult(text);
+      setSpeedtestMbps(mbs);
       toast('Скорость: ' + mbs.toFixed(1) + ' МБ/с', 'success');
     } catch (err) {
       setSpeedtestResult('Не удалось проверить скорость');
+      setSpeedtestMbps(0);
       showError(err);
     }
   }, [showError, toast]);
@@ -1226,6 +1643,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
         try {
           const data = await putSettings({
             auth_enabled: payload.enabled,
+            ...(payload.authLocal !== undefined ? {auth_local: payload.authLocal} : {}),
             auth_user: payload.localUser,
             auth_pass: payload.localPass,
             remote_user: payload.remoteUser,
@@ -1300,6 +1718,36 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     window.location.reload();
   }, []);
 
+  const restartServer = useCallback(async () => {
+    try {
+      if (isAndroid) {
+        callBridge('restartLocalServer');
+        toast('Локальный сервер перезапускается…', 'info', 5000);
+        window.setTimeout(() => window.location.reload(), 2500);
+        return;
+      }
+      await api('/api/server/restart', {method: 'POST'});
+      toast('Сервер перезапускается…', 'info', 5000);
+      window.setTimeout(() => window.location.reload(), 2500);
+    } catch (err) {
+      showError(err);
+    }
+  }, [isAndroid, showError, toast]);
+
+  const stopServer = useCallback(async () => {
+    try {
+      if (isAndroid) {
+        callBridge('stopLocalServer');
+        toast('Локальный сервер остановлен', 'success', 5000);
+        return;
+      }
+      await api('/api/server/stop', {method: 'POST'});
+      toast('Сервер остановлен', 'success', 5000);
+    } catch (err) {
+      showError(err);
+    }
+  }, [isAndroid, showError, toast]);
+
   const updatePrefs = useCallback((patch: Partial<UIPrefs>) => {
     const next = setUIPrefs(patch);
     setPrefs(next);
@@ -1310,6 +1758,9 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     nativePrefsRef.current = next;
     setNativePrefs(next);
     if ('auto_start' in patch) callBridge('setAutoStart', !!next.auto_start);
+    if ('background_server' in patch) {
+      callBridge('setBackgroundServer', !!next.background_server);
+    }
     if ('wifi_only' in patch) callBridge('setWifiOnly', !!next.wifi_only);
     if ('stop_local_on_remote' in patch) {
       callBridge('setStopLocalOnRemote', !!next.stop_local_on_remote);
@@ -1428,6 +1879,38 @@ export function AppProvider({children}: {children: React.ReactNode}) {
         console.error(err);
       }
     });
+    es.addEventListener('collection-fetch', (ev) => {
+      let data: CollectionFetchJob;
+      try {
+        data = JSON.parse((ev as MessageEvent).data);
+      } catch (err) {
+        return;
+      }
+      if (!data || !data.job_id) return;
+      setCollectionJobs((prev) => ({...prev, [data.job_id]: data}));
+      if (data.status === 'done' && !completedCollectionJobs.current.has(data.job_id)) {
+        completedCollectionJobs.current.add(data.job_id);
+        const isImport = data.collection_id === 0;
+        const title = data.failed > 0
+          ? (isImport ? 'Импорт добавлен с ошибками' : 'Коллекция добавлена с ошибками')
+          : (isImport ? 'Книги из CSV добавлены на полку' : 'Коллекция добавлена на полку');
+        const ambiguous = data.ambiguous || 0;
+        toast(
+          title +
+            ': добавлено ' +
+            data.added +
+            ', пропущено ' +
+            data.skipped +
+            (ambiguous ? ' (из них ' + ambiguous + ' с несколькими изданиями)' : '') +
+            ', ошибок ' +
+            data.failed,
+          data.failed > 0 ? 'warning' : 'success',
+          7000,
+        );
+        void loadShelf();
+        void loadSearch();
+      }
+    });
     es.addEventListener('index', (ev) => {
       let data: {status?: string; books?: number; message?: string};
       try {
@@ -1471,6 +1954,11 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     const init = async () => {
       await loadSettings();
       if (cancelled) return;
+      try {
+        setVersionInfo(await api<AppVersion>('/api/version'));
+      } catch (err) {
+        // Version endpoint is optional for older servers.
+      }
       void loadSearch();
       void loadShelf();
       void loadTorrents();
@@ -1489,6 +1977,16 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (prefs.autoCheckUpdates === false) return;
+    const last = Number(localStorage.getItem('booktorr.updateCheckedAt') || 0);
+    if (Date.now() - last < 24 * 60 * 60 * 1000) return;
+    const timer = window.setTimeout(() => {
+      void checkForUpdates(true);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [checkForUpdates, prefs.autoCheckUpdates]);
+
   const value: AppContextValue = {
     section,
     setSection,
@@ -1499,8 +1997,15 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     searchData,
     searchLoading,
     searchError,
+    collections,
+    collectionsLoading,
+    collectionJobs,
+    shelfCollectionsVersion,
     loadSearch,
     runSearch,
+    startCollectionFetch,
+    startLiveLibImport,
+    cancelCollectionFetch,
     favorites,
     loadFavorites,
     favoriteAuthors,
@@ -1510,6 +2015,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     removeFavoriteAuthor,
     shelf,
     loadShelf,
+    updateShelfOrder,
     torrents,
     cacheBytes,
     dbBytes,
@@ -1544,6 +2050,14 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     nativePrefs,
     setNativePref,
     isAndroid,
+    versionInfo,
+    updateCheck,
+    updateDownload,
+    updateChecking,
+    updateBusy,
+    checkForUpdates,
+    downloadUpdate,
+    applyUpdate,
     fetchJobs,
     audioStatuses,
     toggleFavorite,
@@ -1559,6 +2073,8 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     vacuum,
     attachInpx,
     replaceTorrent,
+    previewTorrentUpdate,
+    applyTorrentUpdate,
     copyPlaylist,
     openPlaylistUrl,
     saveOfflineAudio,
@@ -1568,6 +2084,9 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     importShelfFile,
     runSpeedtest,
     speedtestResult,
+    speedtestMbps,
+    restartServer,
+    stopServer,
     submitServerURL,
     submitAuth,
     reconnect,
@@ -1586,6 +2105,14 @@ function pluralBooks(n: number): string {
   if (mod10 === 1 && mod100 !== 11) return 'книга';
   if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'книги';
   return 'книг';
+}
+
+function pluralBranches(n: number): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return 'дополнение';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'дополнения';
+  return 'дополнений';
 }
 
 export function useApp(): AppContextValue {

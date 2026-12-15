@@ -1032,11 +1032,11 @@ func TestReactiveCatalogAndScopedSearch(t *testing.T) {
 
 	const hashA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const hashB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	torrentA, err := database.InsertTorrent(hashA, "magnet:a")
+	torrentA, err := database.InsertTorrent(hashA, "magnet:a", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	torrentB, err := database.InsertTorrent(hashB, "magnet:b")
+	torrentB, err := database.InsertTorrent(hashB, "magnet:b", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1642,7 +1642,7 @@ func TestNetworkPauseLoopbackAuth(t *testing.T) {
 
 func seedShelfBook(t *testing.T, database *db.DB, title, authors, dedupHash string) int64 {
 	t.Helper()
-	tid, err := database.InsertTorrent("deadbeefdeadbeefdeadbeefdeadbeef", "seed.torrent")
+	tid, err := database.InsertTorrent("deadbeefdeadbeefdeadbeefdeadbeef", "seed.torrent", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1723,12 +1723,12 @@ func TestShelfExportImport(t *testing.T) {
 	resp, body = doJSON(t, "POST", srv.URL+"/api/shelf/import", map[string]any{
 		"version": 1,
 		"items": []map[string]any{{
-			"dedup_hash":   "shelfhash1",
-			"title":        "Тест полки",
-			"authors":      "Автор",
-			"user_rating":  5,
-			"is_favorite":  true,
-			"custom_tags":  "новое",
+			"dedup_hash":  "shelfhash1",
+			"title":       "Тест полки",
+			"authors":     "Автор",
+			"user_rating": 5,
+			"is_favorite": true,
+			"custom_tags": "новое",
 		}},
 	}, nil)
 	if resp.StatusCode != http.StatusOK {

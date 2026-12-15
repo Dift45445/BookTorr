@@ -53,9 +53,11 @@ func makeSelectiveZip(t *testing.T, path string) (archiveSize int64) {
 	target := []byte(fb2XML("utf-8", "Selective ZIP Book", nil))
 
 	const (
-		fillerCount = 700
+		// The archive only needs to be a little larger than
+		// largeArchiveThreshold (30 MiB) to exercise selective extraction.
+		fillerCount = 220
 		fillerSize  = 144 * 1024
-		targetAt    = 350
+		targetAt    = 110
 	)
 	filler := bytes.Repeat([]byte("filler-data-"), fillerSize/12+1)
 	for i := 0; i < fillerCount; i++ {
@@ -235,13 +237,16 @@ func TestSelectiveZipExtractionFromLocalTorrent(t *testing.T) {
 
 func cleanupSelective(t *testing.T, path string) {
 	t.Helper()
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 40; i++ {
 		if err := os.RemoveAll(path); err == nil {
 			return
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 	}
-	t.Logf("could not remove test directory %s", path)
+	// Windows may keep the anacrolix file handles until the test process
+	// exits. The next test run's janitor (internal/testutil) removes stale
+	// booktorr-* directories, so this does not accumulate across runs.
+	t.Logf("test directory left for the next run's janitor: %s", path)
 }
 
 func waitForSelective(t *testing.T, timeout time.Duration, what string, cond func() bool) {

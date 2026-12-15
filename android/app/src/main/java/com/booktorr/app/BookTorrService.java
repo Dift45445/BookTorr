@@ -31,6 +31,8 @@ public class BookTorrService extends Service {
     private static final String CHANNEL_ID = "booktorr";
     private static final int NOTIFICATION_ID = 1;
     private static final String SERVER_URL = "http://127.0.0.1:8090";
+    /** Cap upload/seeding bandwidth on Android so seeding never saturates the radio. */
+    private static final int UPLOAD_LIMIT_KB = 256;
 
     public static final String PREFS = "booktorr";
     public static final String KEY_AUTO_START = "auto_start";
@@ -38,6 +40,10 @@ public class BookTorrService extends Service {
     public static final String KEY_STOP_LOCAL = "stop_local_on_remote";
     public static final String KEY_REMOTE_MODE = "remote_mode";
     public static final String KEY_REMOTE_URL = "remote_url";
+    /** Keep the embedded server alive when the app is in the background. */
+    public static final String KEY_BACKGROUND_SERVER = "background_server";
+
+    private static volatile boolean running = false;
 
     public static final String ACTION_STOP = "com.booktorr.app.action.STOP";
     public static final String ACTION_START = "com.booktorr.app.action.START";
@@ -48,12 +54,84 @@ public class BookTorrService extends Service {
     private WifiManager.WifiLock wifiLock;
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
+    private volatile HttpURLConnection powerConnection;
+    private volatile boolean powerRunning = false;
+    private int powerGeneration = 0;
+    private Thread powerThread;
+    private volatile boolean exportRunning = false;
+    private Thread exportThread;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        running = true;
         createNotificationChannel();
         registerNetworkCallback();
+        startShelfExportWatcher();
+    }
+
+    /** Background local-server mode is opt-in and off by default on Android. */
+    public static boolean isBackgroundServerEnabled(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (prefs.contains(KEY_BACKGROUND_SERVER)) {
+            return prefs.getBoolean(KEY_BACKGROUND_SERVER, false);
+        }
+        // Existing installs that explicitly enabled boot auto-start keep the
+        // old background behaviour after the upgrade; fresh installs stay off.
+        return prefs.getBoolean(KEY_AUTO_START, false);
+    }
+
+    /** Whether the local server should run at all in the current connection mode. */
+    public static boolean shouldUseLocalServer(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        boolean remote = prefs.getBoolean(KEY_REMOTE_MODE, false);
+        boolean stopLocal = prefs.getBoolean(KEY_STOP_LOCAL, false);
+        String remoteUrl = prefs.getString(KEY_REMOTE_URL, "");
+        return !(remote && stopLocal && remoteUrl != null && !remoteUrl.isEmpty());
+    }
+
+    public static boolean isRunning() {
+        return running;
+    }
+
+    /** Mirrors downloaded shelf books to public Downloads/BookTorr so they survive uninstall. */
+    private void startShelfExportWatcher() {
+        if (exportThread != null && exportThread.isAlive()) return;
+        exportRunning = true;
+        exportThread = new Thread(() -> {
+            while (exportRunning) {
+                try {
+                    ShelfExporter.sync(getApplicationContext());
+                } catch (Exception err) {
+                    Log.w(TAG, "shelf export loop", err);
+                }
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException err) {
+                    return;
+                }
+            }
+        }, "booktorr-export");
+        exportThread.setDaemon(true);
+        exportThread.start();
+    }
+
+    private static void deleteTree(File file) {
+        if (file == null || !file.exists()) return;
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) deleteTree(child);
+            }
+        }
+        if (!file.delete()) Log.w(TAG, "cannot delete " + file.getAbsolutePath());
+    }
+
+    private void stopShelfExportWatcher() {
+        exportRunning = false;
+        Thread thread = exportThread;
+        exportThread = null;
+        if (thread != null) thread.interrupt();
     }
 
     @Override
@@ -63,18 +141,128 @@ public class BookTorrService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        boolean background = isBackgroundServerEnabled(this);
         startForeground(NOTIFICATION_ID, buildNotification());
         if (process == null || !process.isAlive()) {
-            acquireLocks();
             startServer();
+        }
+        if (background) {
+            ensurePowerWatcher();
+        } else {
+            // Foreground-only mode does not need to keep the CPU/Wi-Fi awake.
+            stopPowerWatcher();
         }
         if (intent != null && ACTION_REFRESH_NETWORK.equals(intent.getAction())) {
             applyNetworkPolicy();
         }
-        return START_STICKY;
+        return background ? START_STICKY : START_NOT_STICKY;
     }
 
-    private void acquireLocks() {
+    /**
+     * Watches the server's loopback activity stream. The stream is silent while
+     * idle, so the process can sleep; wake/wifi locks are taken only when the
+     * server reports active download, seeding or indexing work.
+     */
+    private synchronized void ensurePowerWatcher() {
+        if (powerThread != null && powerThread.isAlive() && powerRunning) return;
+        powerRunning = true;
+        final int generation = ++powerGeneration;
+        closePowerConnection();
+        Thread previous = powerThread;
+        if (previous != null) previous.interrupt();
+        powerThread = new Thread(() -> {
+            while (powerRunning && generation == powerGeneration) {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(SERVER_URL + "/api/power/watch").openConnection();
+                    conn.setConnectTimeout(1500);
+                    conn.setReadTimeout(0);
+                    conn.setUseCaches(false);
+                    conn.setRequestMethod("GET");
+                    powerConnection = conn;
+                    int code = conn.getResponseCode();
+                    if (code != 200) {
+                        throw new IllegalStateException("power watch HTTP " + code);
+                    }
+                    try (BufferedReader input = new BufferedReader(
+                            new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while (powerRunning && generation == powerGeneration
+                                && (line = input.readLine()) != null) {
+                            if ("active".equals(line)) {
+                                updatePowerLocks(true);
+                            } else if ("idle".equals(line)) {
+                                updatePowerLocks(false);
+                            }
+                        }
+                    }
+                } catch (Exception err) {
+                    if (powerRunning && generation == powerGeneration) {
+                        Log.d(TAG, "power watch reconnecting: " + err);
+                    }
+                } finally {
+                    if (powerConnection == conn) powerConnection = null;
+                    if (conn != null) {
+                        try {
+                            conn.disconnect();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+                if (generation == powerGeneration) {
+                    updatePowerLocks(false);
+                }
+                if (!powerRunning || generation != powerGeneration) break;
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException err) {
+                    return;
+                }
+            }
+        }, "booktorr-power");
+        powerThread.setDaemon(true);
+        powerThread.start();
+    }
+
+    private void closePowerConnection() {
+        HttpURLConnection conn = powerConnection;
+        powerConnection = null;
+        if (conn != null) {
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private synchronized void stopPowerWatcher() {
+        powerRunning = false;
+        powerGeneration++;
+        closePowerConnection();
+        Thread thread = powerThread;
+        powerThread = null;
+        if (thread != null) thread.interrupt();
+        releaseLocks();
+    }
+
+    private void updatePowerLocks(boolean active) {
+        if (active && isBackgroundServerEnabled(this)) {
+            acquireLocks();
+        } else {
+            releaseLocks();
+        }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        if (!isBackgroundServerEnabled(this)) {
+            stopServer();
+            stopSelf();
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
+    private synchronized void acquireLocks() {
         try {
             if (wakeLock == null) {
                 PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -102,7 +290,7 @@ public class BookTorrService extends Service {
         }
     }
 
-    private void releaseLocks() {
+    private synchronized void releaseLocks() {
         try {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         } catch (Exception ignored) {
@@ -121,13 +309,27 @@ public class BookTorrService extends Service {
             Log.e(TAG, "cannot create data directory");
             return;
         }
+        // Keep the disposable torrent cache in getCacheDir() so Android's
+        // system storage screen reports it as Cache and "Clear cache" works.
+        // The database and shelf books stay in app-private files/data and are
+        // removed on uninstall; downloaded books are also mirrored to public
+        // Downloads/BookTorr by ShelfExporter.
+        // Drop the legacy torrent cache from files/data so it neither inflates
+        // app data nor gets hidden from Android's cache accounting.
+        deleteTree(new File(dataDir, "torrent_cache"));
+        File cacheDir = new File(getCacheDir(), "torrent_cache");
+        if (!cacheDir.exists() && !cacheDir.mkdirs()) {
+            Log.w(TAG, "cannot create cache directory");
+        }
         File executable = new File(getApplicationInfo().nativeLibraryDir, "libbooktorr.so");
         try {
             ProcessBuilder builder = new ProcessBuilder(
                     executable.getAbsolutePath(),
                     "-addr", "127.0.0.1:8090",
                     "-open-browser=false",
-                    "-dir", dataDir.getAbsolutePath());
+                    "-upload-limit", String.valueOf(UPLOAD_LIMIT_KB),
+                    "-dir", dataDir.getAbsolutePath(),
+                    "-cache-dir", cacheDir.getAbsolutePath());
             builder.directory(dataDir);
             builder.redirectErrorStream(true);
             // Skip the classic-storage re-exec on Android: the process is
@@ -154,6 +356,7 @@ public class BookTorrService extends Service {
     }
 
     private void stopServer() {
+        stopPowerWatcher();
         if (process != null) {
             process.destroy();
             process = null;
@@ -298,6 +501,8 @@ public class BookTorrService extends Service {
 
     @Override
     public void onDestroy() {
+        running = false;
+        stopShelfExportWatcher();
         unregisterNetworkCallback();
         stopServer();
         super.onDestroy();

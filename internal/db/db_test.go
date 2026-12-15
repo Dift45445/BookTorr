@@ -40,7 +40,7 @@ func TestTorrentCRUD(t *testing.T) {
 	defer database.Close()
 
 	hash := "deadbeefdeadbeef01234567"
-	_, err = database.InsertTorrent(hash, "magnet:?xt=urn:btih:deadbeef")
+	_, err = database.InsertTorrent(hash, "magnet:?xt=urn:btih:deadbeef", 0)
 	if err != nil {
 		t.Fatalf("InsertTorrent: %v", err)
 	}
@@ -113,11 +113,11 @@ func TestSearchByTorrentID(t *testing.T) {
 
 	hashA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	hashB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	torrentA, err := database.InsertTorrent(hashA, "magnet:?xt=urn:btih:"+hashA)
+	torrentA, err := database.InsertTorrent(hashA, "magnet:?xt=urn:btih:"+hashA, 0)
 	if err != nil {
 		t.Fatalf("InsertTorrent A: %v", err)
 	}
-	torrentB, err := database.InsertTorrent(hashB, "magnet:?xt=urn:btih:"+hashB)
+	torrentB, err := database.InsertTorrent(hashB, "magnet:?xt=urn:btih:"+hashB, 0)
 	if err != nil {
 		t.Fatalf("InsertTorrent B: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestDeleteTorrentKeepsShelfAndHidesOrphans(t *testing.T) {
 	defer database.Close()
 
 	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	torrentID, err := database.InsertTorrent(hash, "magnet:?xt=urn:btih:"+hash)
+	torrentID, err := database.InsertTorrent(hash, "magnet:?xt=urn:btih:"+hash, 0)
 	if err != nil {
 		t.Fatalf("InsertTorrent: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestDeleteTorrentDoesNotReturnAfterReopen(t *testing.T) {
 	}
 
 	hash := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	if _, err := database.InsertTorrent(hash, "magnet:?xt=urn:btih:"+hash); err != nil {
+	if _, err := database.InsertTorrent(hash, "magnet:?xt=urn:btih:"+hash, 0); err != nil {
 		t.Fatalf("InsertTorrent: %v", err)
 	}
 	if err := database.DeleteTorrent(hash); err != nil {

@@ -26,7 +26,10 @@ const (
 	settingRemoteURL    = "remote_url"
 	settingRemoteUser   = "remote_user"
 	settingRemotePass   = "remote_pass"
+	settingTorrentPort  = "torrent_bt_port"
+	settingTorrentUPnP  = "torrent_bt_upnp"
 	defaultCacheLimitMB = 512
+	defaultTorrentPort  = 42069
 	authRealm           = `Basic realm="BookTorr"`
 )
 
@@ -110,9 +113,11 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		// The Android foreground service controls torrent transfer over the
-		// loopback interface. It cannot know the Basic password, so this single
-		// control endpoint is trusted for local callers only.
-		if r.URL.Path == "/api/torrents/network-pause" && isLocalRequest(r) {
+		// loopback interface. It cannot know the Basic password, so these
+		// local-only control endpoints are trusted for loopback callers.
+		if (r.URL.Path == "/api/torrents/network-pause" ||
+			r.URL.Path == "/api/power" ||
+			r.URL.Path == "/api/power/watch") && isLocalRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -159,6 +164,11 @@ type settingsResponse struct {
 	DBBytes        int64    `json:"db_bytes"`
 	CacheBytes     int64    `json:"cache_bytes"`
 	ShelfBytes     int64    `json:"shelf_bytes"`
+	DataBytes      int64    `json:"data_bytes"`
+	DiskFreeBytes  uint64   `json:"disk_free_bytes"`
+	DiskTotalBytes uint64   `json:"disk_total_bytes"`
+	TorrentPort    int64    `json:"torrent_bt_port"`
+	TorrentUPnP    bool     `json:"torrent_bt_upnp"`
 	OPDSOnly       bool     `json:"opds_only"`
 }
 
@@ -172,6 +182,13 @@ func (s *Server) settingsResponse() settingsResponse {
 	if port <= 0 {
 		port = 8090
 	}
+	btPort := int64(defaultTorrentPort)
+	if raw := strings.TrimSpace(values[settingTorrentPort]); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 && parsed <= 65535 {
+			btPort = parsed
+		}
+	}
+	diskFree, diskTotal := diskSpace(s.DataDir)
 	resp := settingsResponse{
 		CacheLimitMB:   cacheMB,
 		AuthEnabled:    truthy(values[settingAuthEnabled]),
@@ -186,8 +203,12 @@ func (s *Server) settingsResponse() settingsResponse {
 		LanIPs:         LocalIPs(),
 		AppURLs:        AppURLs(port),
 		OPDSURLs:       OPDSURLs(port),
-		DBBytes:        fileSize(filepath.Join(s.DataDir, "booktorr.db")),
-		ShelfBytes:     dirSize(filepath.Join(s.DataDir, "my_books")),
+		DBBytes:        dbFilesSize(s.DataDir),
+		ShelfBytes:     shelfBooksSize(filepath.Join(s.DataDir, "my_books")),
+		DiskFreeBytes:  diskFree,
+		DiskTotalBytes: diskTotal,
+		TorrentPort:    btPort,
+		TorrentUPnP:    truthy(values[settingTorrentUPnP]),
 		OPDSOnly:       s.OPDSOnly,
 	}
 	if resp.ConnectionMode == "" {
@@ -210,7 +231,48 @@ func (s *Server) settingsResponse() settingsResponse {
 	if s.Mgr != nil {
 		resp.CacheBytes = s.Mgr.CacheSizeOnDisk()
 	}
+	resp.DataBytes = resp.DBBytes + resp.CacheBytes + resp.ShelfBytes
 	return resp
+}
+
+// dbFilesSize counts the SQLite database together with its WAL/SHM/journal
+// sidecars so the storage breakdown reflects the real disk usage.
+func dbFilesSize(dataDir string) int64 {
+	var total int64
+	for _, name := range []string{"booktorr.db", "booktorr.db-wal", "booktorr.db-shm", "booktorr.db-journal"} {
+		total += fileSize(filepath.Join(dataDir, name))
+	}
+	return total
+}
+
+// shelfBooksSize counts downloaded shelf files (books and offline audio) but
+// not temporary extraction caches such as source_* files or *.tmp folders.
+func shelfBooksSize(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d == nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if p == root {
+				return nil
+			}
+			if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".part") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "source_") ||
+			strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".part") {
+			return nil
+		}
+		if info, infoErr := d.Info(); infoErr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -227,6 +289,8 @@ type settingsRequest struct {
 	RemoteURL      *string `json:"remote_url"`
 	RemoteUser     *string `json:"remote_user"`
 	RemotePass     *string `json:"remote_pass"`
+	TorrentPort    *int64  `json:"torrent_bt_port"`
+	TorrentUPnP    *bool   `json:"torrent_bt_upnp"`
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
@@ -282,6 +346,17 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.RemotePass != nil {
 		updates[settingRemotePass] = *req.RemotePass
+	}
+	if req.TorrentPort != nil {
+		port := *req.TorrentPort
+		if port < 0 || port > 65535 {
+			writeError(w, http.StatusBadRequest, "torrent_bt_port must be between 0 and 65535")
+			return
+		}
+		updates[settingTorrentPort] = strconv.FormatInt(port, 10)
+	}
+	if req.TorrentUPnP != nil {
+		updates[settingTorrentUPnP] = strconv.FormatBool(*req.TorrentUPnP)
 	}
 
 	merged := db.Settings{}

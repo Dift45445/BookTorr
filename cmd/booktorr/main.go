@@ -27,6 +27,8 @@ import (
 	"booktorr/internal/extractor"
 	"booktorr/internal/mcp"
 	"booktorr/internal/torrent"
+	"booktorr/internal/update"
+	"booktorr/internal/version"
 	"booktorr/web"
 )
 
@@ -35,12 +37,17 @@ type runOptions struct {
 	Port        int
 	Addr        string
 	DataDir     string
+	CacheDir    string
 	BTPort      int
 	UPnP        bool
-	OpenBrowser bool
-	OPDSOnly    bool
+	OpenBrowser   bool
+	UploadLimitKB int
+	OPDSOnly      bool
 	CacheMB     int
 	Auth        string
+	UpdateURL   string
+	BTPortSet   bool
+	UPnPSet     bool
 }
 
 func main() {
@@ -50,17 +57,31 @@ func main() {
 	flag.StringVar(&opts.Host, "host", "0.0.0.0", "HTTP listen host")
 	flag.StringVar(&opts.Addr, "addr", "", "HTTP listen address host:port (overrides -host/-port)")
 	flag.StringVar(&opts.DataDir, "dir", "./data", "data directory")
+	flag.StringVar(&opts.CacheDir, "cache-dir", "", "torrent cache directory (default: <dir>/torrent_cache)")
 	flag.IntVar(&opts.BTPort, "bt-port", 42069, "BitTorrent listen port (0 for random)")
 	flag.BoolVar(&opts.UPnP, "upnp", false, "try UPnP/NAT-PMP port mapping for BitTorrent")
 	flag.BoolVar(&opts.OpenBrowser, "open-browser", true, "open the Web UI in the default browser")
+	flag.IntVar(&opts.UploadLimitKB, "upload-limit", 0, "max upload/seeding rate in KiB/s (0 = unlimited)")
 	flag.BoolVar(&opdsOnly, "opds-only", false, "serve only the OPDS catalog (headless mode)")
 	flag.IntVar(&opts.CacheMB, "cache-mb", 0, "torrent cache limit in megabytes (0 keeps the saved value)")
 	flag.StringVar(&opts.Auth, "auth", "", "HTTP Basic Auth as user:pass, or off")
+	flag.StringVar(&opts.UpdateURL, "update-url", "", "update manifest URL (default GitHub Releases latest.json)")
 	var mcpMode bool
 	flag.BoolVar(&mcpMode, "mcp", false, "run the read-only MCP server over stdio")
 	flag.Parse()
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "bt-port":
+			opts.BTPortSet = true
+		case "upnp":
+			opts.UPnPSet = true
+		}
+	})
 
 	opts.OPDSOnly = opdsOnly || envBool("BOOKTORR_OPDS_ONLY")
+	if strings.TrimSpace(opts.UpdateURL) == "" {
+		opts.UpdateURL = strings.TrimSpace(os.Getenv("BOOKTORR_UPDATE_URL"))
+	}
 	if opts.OPDSOnly {
 		opts.OpenBrowser = false
 	}
@@ -171,7 +192,12 @@ func run(opts runOptions) error {
 	if err != nil {
 		return fmt.Errorf("resolve data dir: %w", err)
 	}
-	cacheDir := filepath.Join(absDir, "torrent_cache")
+	cacheDir := strings.TrimSpace(opts.CacheDir)
+	if cacheDir == "" {
+		cacheDir = filepath.Join(absDir, "torrent_cache")
+	} else if !filepath.IsAbs(cacheDir) {
+		cacheDir = filepath.Join(absDir, cacheDir)
+	}
 	booksDir := filepath.Join(absDir, "my_books")
 	torrentsDir := filepath.Join(absDir, "torrents")
 	for _, dir := range []string{absDir, cacheDir, booksDir, filepath.Join(absDir, "inpx"), torrentsDir} {
@@ -188,19 +214,34 @@ func run(opts runOptions) error {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer database.Close()
+	if !opts.BTPortSet {
+		if raw, err := database.GetSetting("torrent_bt_port"); err == nil {
+			if port, parseErr := strconv.Atoi(strings.TrimSpace(raw)); parseErr == nil && port >= 0 && port <= 65535 {
+				opts.BTPort = port
+			}
+		}
+	}
+	if !opts.UPnPSet {
+		if raw, err := database.GetSetting("torrent_bt_upnp"); err == nil {
+			opts.UPnP = truthy(raw)
+		}
+	}
 
 	broker := events.New()
 	mgr, err := torrent.New(torrent.Config{
-		DataDir:    absDir,
-		CacheDir:   cacheDir,
-		ListenPort: opts.BTPort,
-		EnableUPnP: opts.UPnP,
-		Broker:     broker,
+		DataDir:       absDir,
+		CacheDir:      cacheDir,
+		ListenPort:    opts.BTPort,
+		EnableUPnP:    opts.UPnP,
+		UploadLimitKB: opts.UploadLimitKB,
+		Broker:        broker,
 	}, database)
 	if err != nil {
 		return fmt.Errorf("start torrent manager: %w", err)
 	}
 	defer mgr.Close()
+	_ = database.SetSetting("torrent_bt_port", strconv.Itoa(opts.BTPort))
+	_ = database.SetSetting("torrent_bt_upnp", strconv.FormatBool(opts.UPnP))
 
 	shelf, err := extractor.NewService(database, mgr, booksDir)
 	if err != nil {
@@ -209,6 +250,13 @@ func run(opts runOptions) error {
 
 	server := api.NewServer(database, mgr, shelf, broker, web.FS(), absDir)
 	server.OPDSOnly = opts.OPDSOnly
+	server.Update = update.New(update.Config{
+		ManifestURL:    opts.UpdateURL,
+		DataDir:        absDir,
+		CurrentVersion: version.Version,
+		CurrentChannel: version.Channel,
+		Platform:       version.Platform(),
+	})
 	if err := server.ApplyStartupSettings(opts.CacheMB, opts.Auth); err != nil {
 		return err
 	}
@@ -312,6 +360,7 @@ func printBanner(database *db.DB, mgr *torrent.Manager, server *api.Server, port
 		mode = "только OPDS"
 	}
 	fmt.Println("BookTorr")
+	fmt.Printf("  Версия: %s\n", version.Display())
 	fmt.Printf("  Режим: %s\n", mode)
 	for _, u := range api.AppURLs(port) {
 		fmt.Printf("  Адрес: %s\n", u)
@@ -395,8 +444,8 @@ func runConsole(ctx context.Context, database *db.DB, mgr *torrent.Manager, serv
 			})
 			fmt.Printf("Авторизация включена для %s.\n", user)
 		case "clear":
-			freed := mgr.ClearCache()
-			fmt.Printf("Очищено: %d МБ\n", freed>>20)
+			freed, cleared := mgr.ClearCache()
+			fmt.Printf("Очищено данных: %d МБ, на диске освобождено: %d МБ\n", cleared>>20, freed>>20)
 		case "vacuum":
 			fmt.Println("Оптимизация базы…")
 			if err := database.Vacuum(); err != nil {
@@ -435,6 +484,11 @@ func autoImportTorrents(ctx context.Context, database *db.DB, mgr *torrent.Manag
 				continue
 			}
 			hash := mi.HashInfoBytes().HexString()
+			if mgr.IsReplacing(hash) {
+				// ReplaceRoot removes the old row before deleting its
+				// .torrent; importing it now would resurrect the old root.
+				continue
+			}
 			if _, err := database.GetTorrentByHash(hash); err == nil {
 				// The manager keeps its own copy of known torrents in this
 				// directory; never move those.

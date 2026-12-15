@@ -9,6 +9,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.util.Log;
 import android.webkit.JavascriptInterface;
@@ -63,6 +65,7 @@ public class BookTorrBridge {
             out.put("stop_local_on_remote", p.getBoolean(BookTorrService.KEY_STOP_LOCAL, false));
             out.put("remote_mode", p.getBoolean(BookTorrService.KEY_REMOTE_MODE, false));
             out.put("remote_url", p.getString(BookTorrService.KEY_REMOTE_URL, ""));
+            out.put("background_server", BookTorrService.isBackgroundServerEnabled(activity));
         } catch (Exception err) {
             // Return an empty object; the Web UI falls back to its defaults.
         }
@@ -92,8 +95,23 @@ public class BookTorrBridge {
     }
 
     @JavascriptInterface
+    public void setBackgroundServer(boolean enabled) {
+        prefs().edit().putBoolean(BookTorrService.KEY_BACKGROUND_SERVER, enabled).apply();
+        if (!BookTorrService.shouldUseLocalServer(activity)) return;
+        if (!BookTorrService.isRunning()) return;
+        Intent intent = new Intent(activity, BookTorrService.class);
+        intent.setAction(BookTorrService.ACTION_REFRESH_NETWORK);
+        try {
+            ContextCompat.startForegroundService(activity, intent);
+        } catch (Exception err) {
+            Log.w(TAG, "cannot refresh background server mode", err);
+        }
+    }
+
+    @JavascriptInterface
     public void setWifiOnly(boolean enabled) {
         prefs().edit().putBoolean(BookTorrService.KEY_WIFI_ONLY, enabled).apply();
+        if (!BookTorrService.shouldUseLocalServer(activity)) return;
         Intent intent = new Intent(activity, BookTorrService.class);
         intent.setAction(BookTorrService.ACTION_REFRESH_NETWORK);
         ContextCompat.startForegroundService(activity, intent);
@@ -123,16 +141,13 @@ public class BookTorrBridge {
                 .putString("remote_pass", pass == null ? "" : pass)
                 .putString("remote_token", token == null ? "" : token)
                 .apply();
-        boolean stopLocal = prefs().getBoolean(BookTorrService.KEY_STOP_LOCAL, false);
-        if (remote && stopLocal) stopLocalServer();
-        else startLocalServer();
+        if (BookTorrService.shouldUseLocalServer(activity)) startLocalServer();
+        else stopLocalServer();
     }
 
     @JavascriptInterface
     public void stopLocalServer() {
-        Intent intent = new Intent(activity, BookTorrService.class);
-        intent.setAction(BookTorrService.ACTION_STOP);
-        activity.startService(intent);
+        activity.stopService(new Intent(activity, BookTorrService.class));
     }
 
     @JavascriptInterface
@@ -142,10 +157,23 @@ public class BookTorrBridge {
     }
 
     @JavascriptInterface
+    public void restartLocalServer() {
+        activity.stopService(new Intent(activity, BookTorrService.class));
+        new Thread(() -> {
+            try {
+                Thread.sleep(700);
+            } catch (InterruptedException ignored) {
+                return;
+            }
+            ContextCompat.startForegroundService(
+                    activity.getApplicationContext(),
+                    new Intent(activity.getApplicationContext(), BookTorrService.class));
+        }, "booktorr-restart").start();
+    }
+
+    @JavascriptInterface
     public void reconnect() {
-        boolean remote = prefs().getBoolean(BookTorrService.KEY_REMOTE_MODE, false);
-        boolean stopLocal = prefs().getBoolean(BookTorrService.KEY_STOP_LOCAL, false);
-        if (!remote || !stopLocal) startLocalServer();
+        if (BookTorrService.shouldUseLocalServer(activity)) startLocalServer();
         if (activity instanceof MainActivity) {
             ((MainActivity) activity).reloadWebView();
         }
@@ -169,6 +197,49 @@ public class BookTorrBridge {
     }
 
     /** Opens an http(s) URL in the external system browser instead of the WebView. */
+    @JavascriptInterface
+    public String getAppVersion() {
+        JSONObject out = new JSONObject();
+        try {
+            android.content.pm.PackageInfo info = activity.getPackageManager()
+                    .getPackageInfo(activity.getPackageName(), 0);
+            out.put("versionName", info.versionName == null ? "" : info.versionName);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                out.put("versionCode", info.getLongVersionCode());
+            } else {
+                out.put("versionCode", info.versionCode);
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "cannot read app version", err);
+        }
+        return out.toString();
+    }
+
+    /** Opens the system APK installer for a downloaded update. */
+    @JavascriptInterface
+    public void installUpdate(String path) {
+        if (path == null || path.isEmpty()) {
+            toast("Путь к обновлению не получен");
+            return;
+        }
+        try {
+            File file = new File(path);
+            if (!file.exists()) {
+                toast("Файл обновления не найден");
+                return;
+            }
+            Uri uri = FileProvider.getUriForFile(activity,
+                    activity.getPackageName() + ".files", file);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(intent);
+        } catch (Exception err) {
+            Log.w(TAG, "cannot install update", err);
+            toast("Не удалось открыть установщик обновления");
+        }
+    }
+
     @JavascriptInterface
     public void openExternal(String url) {
         if (url == null || url.isEmpty()) return;
@@ -290,11 +361,21 @@ public class BookTorrBridge {
     /** Opens an audiobook stream/file. Uses the chosen player or the system chooser. */
     @JavascriptInterface
     public void openAudio(String url, String packageName) {
+        openAudio(url, packageName, 0L);
+    }
+
+    /** Opens an audiobook stream/file, pinning the chosen source_id in the URL. */
+    @JavascriptInterface
+    public void openAudio(String url, String packageName, long sourceID) {
         if (url == null || url.isEmpty()) {
             toast("Нет ссылки на аудио");
             return;
         }
         try {
+            if (sourceID > 0 && !containsQueryParam(url, "source_id")) {
+                char sep = url.contains("?") ? '&' : '?';
+                url = url + sep + "source_id=" + sourceID;
+            }
             Uri uri = Uri.parse(url);
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(uri, "audio/*");
@@ -303,6 +384,17 @@ public class BookTorrBridge {
         } catch (Exception err) {
             toast("Не удалось открыть аудиоплеер");
         }
+    }
+
+    private static boolean containsQueryParam(String url, String param) {
+        if (url == null) return false;
+        int q = url.indexOf('?');
+        if (q < 0) return false;
+        String query = url.substring(q + 1);
+        for (String part : query.split("&")) {
+            if (part.startsWith(param + "=") || part.equals(param)) return true;
+        }
+        return false;
     }
 
     /** Opens a book in the chosen reader or the system chooser. */
@@ -347,6 +439,67 @@ public class BookTorrBridge {
         activity.startActivity(Intent.createChooser(intent, chooserTitle));
     }
 
+    /**
+     * Opens the public Downloads/BookTorr folder (where ShelfExporter mirrors
+     * downloaded books) in the system file manager. Returns the visible path,
+     * "EMPTY" when no shelf files have been exported yet, or "FAILED:<path>".
+     */
+    @JavascriptInterface
+    public String openShelfFolder() {
+        String relative = Environment.DIRECTORY_DOWNLOADS + "/" + ShelfExporter.EXPORT_SUBDIR;
+        try {
+            // Flush freshly downloaded shelf files before opening the folder.
+            ShelfExporter.sync(activity, true);
+            SharedPreferences exported = activity.getSharedPreferences(
+                    ShelfExporter.EXPORT_PREFS, Context.MODE_PRIVATE);
+            if (exported.getAll().isEmpty()) {
+                return "EMPTY";
+            }
+            final boolean[] opened = new boolean[]{false};
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            activity.runOnUiThread(() -> {
+                try {
+                    opened[0] = openDownloadFolder(relative);
+                } finally {
+                    latch.countDown();
+                }
+            });
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            return opened[0] ? relative : "FAILED:" + relative;
+        } catch (Exception err) {
+            Log.w(TAG, "open shelf folder failed", err);
+            return "FAILED:" + relative;
+        }
+    }
+
+    private boolean openDownloadFolder(String relativePath) {
+        // System DocumentsUI understands the external-storage document URI and
+        // opens the exact folder, unlike generic file-manager intents.
+        try {
+            Uri folderUri = DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents", "primary:" + relativePath);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(folderUri, DocumentsContract.Document.MIME_TYPE_DIR);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(intent);
+            return true;
+        } catch (Exception err) {
+            Log.w(TAG, "documents ui folder intent failed", err);
+        }
+        try {
+            Uri downloads = Uri.parse("content://media/external/downloads");
+            Intent intent = new Intent(Intent.ACTION_VIEW, downloads);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (intent.resolveActivity(activity.getPackageManager()) != null) {
+                activity.startActivity(intent);
+                return true;
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "downloads folder fallback failed", err);
+        }
+        return false;
+    }
+
     @JavascriptInterface
     public String saveShelfBackup(String json) {
         try {
@@ -376,6 +529,7 @@ public class BookTorrBridge {
         if (lower.endsWith(".epub")) return "application/epub+zip";
         if (lower.endsWith(".pdf")) return "application/pdf";
         if (lower.endsWith(".djvu")) return "image/vnd.djvu";
+        if (lower.endsWith(".azw3")) return "application/vnd.amazon.ebook";
         if (lower.endsWith(".mobi")) return "application/x-mobipocket-ebook";
         if (lower.endsWith(".txt")) return "text/plain";
         if (lower.endsWith(".mp3")) return "audio/mpeg";

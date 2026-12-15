@@ -24,6 +24,7 @@ import (
 type DB struct {
 	*sql.DB
 
+	path       string
 	read       *sql.DB
 	readShared bool
 
@@ -79,7 +80,7 @@ func OpenWithOptions(path string, opts OpenOptions) (*DB, error) {
 	if err := raw.Ping(); err != nil {
 		return nil, fmt.Errorf("db.Ping: %w", err)
 	}
-	db := &DB{DB: raw, catalogCache: make(map[string]*CatalogFacets)}
+	db := &DB{DB: raw, path: path, catalogCache: make(map[string]*CatalogFacets)}
 	if err := db.applySchema(); err != nil {
 		return nil, fmt.Errorf("db.applySchema: %w", err)
 	}
@@ -87,6 +88,9 @@ func OpenWithOptions(path string, opts OpenOptions) (*DB, error) {
 		// A second connection to ":memory:" would see a different database.
 		db.read = raw
 		db.readShared = true
+		if _, err := raw.Exec(`PRAGMA foreign_keys=ON`); err != nil {
+			return nil, fmt.Errorf("db.Open read pragma: %w", err)
+		}
 		return db, nil
 	}
 	readDSN := fmt.Sprintf("file:%s?_pragma=busy_timeout%%3d15000&_pragma=query_only%%281%%29&_pragma=cache_size%%28%d%%29&_pragma=temp_store%%28MEMORY%%29", path, cache)
@@ -101,6 +105,11 @@ func OpenWithOptions(path string, opts OpenOptions) (*DB, error) {
 		_ = read.Close()
 		_ = raw.Close()
 		return nil, fmt.Errorf("db.Ping read: %w", err)
+	}
+	if _, err := read.Exec(`PRAGMA foreign_keys=ON`); err != nil {
+		_ = read.Close()
+		_ = raw.Close()
+		return nil, fmt.Errorf("db.Open read pragma: %w", err)
 	}
 	db.read = read
 	return db, nil
@@ -139,18 +148,46 @@ func (db *DB) applySchema() error {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='books'`).Scan(&legacyBooks); err != nil {
 		return err
 	}
-	reset := legacyBooks > 0 && version < schemaVersion
+	// Only pre-v2 catalogs (a books table without dedup_hash) are wiped and
+	// rebuilt from the INPX. v2/v3 file databases already carry dedup_hash and
+	// must be migrated by migrateDedupV3 instead of being reset on Open.
+	reset := false
+	if legacyBooks > 0 {
+		hasDedup, err := db.columnExists("books", "dedup_hash")
+		if err != nil {
+			return err
+		}
+		reset = !hasDedup
+	}
 	if reset {
 		if err := db.resetLegacyCatalog(); err != nil {
 			return err
 		}
 	}
 
+	if _, err := db.Exec(`PRAGMA foreign_keys=ON`); err != nil {
+		return err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		return err
 	}
 	if err := db.ensureTorrentColumns(); err != nil {
 		return err
+	}
+	if err := db.ensureEditionColumns(); err != nil {
+		return err
+	}
+	if err := db.migrateDedupV3(); err != nil {
+		return fmt.Errorf("db.migrateDedupV3: %w", err)
+	}
+	if err := db.migrateDedupV4(); err != nil {
+		return fmt.Errorf("db.migrateDedupV4: %w", err)
+	}
+	if err := db.migrateCoverStateV5(); err != nil {
+		return fmt.Errorf("db.migrateCoverStateV5: %w", err)
+	}
+	if err := db.ensureShelfOrderV8(); err != nil {
+		return fmt.Errorf("db.ensureShelfOrderV8: %w", err)
 	}
 	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
 		return err
@@ -184,6 +221,7 @@ func (db *DB) resetLegacyCatalog() error {
 		`DROP TABLE IF EXISTS favorite_authors`,
 		`DROP TABLE IF EXISTS my_shelf`,
 		`DROP TABLE IF EXISTS book_sources`,
+		`DROP TABLE IF EXISTS editions`,
 		`DROP TABLE IF EXISTS archives`,
 		`DROP TABLE IF EXISTS book_series`,
 		`DROP TABLE IF EXISTS book_genres`,
@@ -213,7 +251,67 @@ func (db *DB) ensureTorrentColumns() error {
 			return err
 		}
 	}
+	hasParent, err := db.columnExists("torrents", "parent_id")
+	if err != nil {
+		return err
+	}
+	if !hasParent {
+		if _, err := db.Exec(`ALTER TABLE torrents ADD COLUMN parent_id INTEGER NULL REFERENCES torrents(id) ON DELETE CASCADE`); err != nil {
+			return err
+		}
+		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_torrents_parent ON torrents(parent_id)`); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// ensureEditionColumns adds the editions link to existing catalogs. New
+// catalogs get the column from schema; old ones are altered in place without
+// rebuilding or losing sources.
+func (db *DB) ensureEditionColumns() error {
+	has, err := db.columnExists("book_sources", "edition_id")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err := db.Exec(`ALTER TABLE book_sources ADD COLUMN edition_id INTEGER REFERENCES editions(id) ON DELETE SET NULL`); err != nil {
+			return err
+		}
+	}
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_sources_edition ON book_sources(edition_id)`)
+	return err
+}
+
+// migrateCoverStateV5 adds my_shelf.cover_state (schemaVersion 4→5) and fills
+// it in a single transaction: non-empty cover_data → has, empty → unknown.
+// It is idempotent and runs on the Open path only, never during VACUUM.
+func (db *DB) migrateCoverStateV5() error {
+	has, err := db.columnExists("my_shelf", "cover_state")
+	if err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.Exec(`ALTER TABLE my_shelf ADD COLUMN cover_state TEXT NOT NULL DEFAULT 'unknown'`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE my_shelf SET cover_state='has' WHERE cover_data IS NOT NULL AND length(cover_data)>0`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE my_shelf SET cover_state='unknown' WHERE cover_state IS NULL OR cover_state='' OR cover_data IS NULL OR length(cover_data)=0`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (db *DB) columnExists(table, column string) (bool, error) {
@@ -257,19 +355,32 @@ type Torrent struct {
 	Status    TorrentStatus
 	BookCount int
 	Priority  int
+	ParentID  int64
 	AddedAt   time.Time
 	IndexedAt *time.Time
 }
 
-func (db *DB) InsertTorrent(infoHash, source string) (int64, error) {
-	res, err := db.Exec(
-		`INSERT OR IGNORE INTO torrents(info_hash, source, status) VALUES (?,?,?)`,
-		infoHash, source, StatusPending,
-	)
-	if err != nil {
-		return 0, err
+func (db *DB) InsertTorrent(infoHash, source string, parentID int64) (int64, error) {
+	var id int64
+	if parentID == 0 {
+		res, err := db.Exec(
+			`INSERT OR IGNORE INTO torrents(info_hash, source, status) VALUES (?,?,?)`,
+			infoHash, source, StatusPending,
+		)
+		if err != nil {
+			return 0, err
+		}
+		id, _ = res.LastInsertId()
+	} else {
+		res, err := db.Exec(
+			`INSERT OR IGNORE INTO torrents(info_hash, source, status, parent_id) VALUES (?,?,?,?)`,
+			infoHash, source, StatusPending, parentID,
+		)
+		if err != nil {
+			return 0, err
+		}
+		id, _ = res.LastInsertId()
 	}
-	id, _ := res.LastInsertId()
 	if id != 0 {
 		db.InvalidateCatalogCache()
 		return id, nil
@@ -310,22 +421,23 @@ func (db *DB) UpdateTorrentPriority(infoHash string, priority int) error {
 }
 
 func (db *DB) GetTorrentByHash(hash string) (*Torrent, error) {
-	row := db.QueryRow(`SELECT id,info_hash,source,status,book_count,priority,added_at,indexed_at FROM torrents WHERE info_hash=?`, hash)
+	row := db.QueryRow(`SELECT id,info_hash,source,status,book_count,priority,parent_id,added_at,indexed_at FROM torrents WHERE info_hash=?`, hash)
 	return scanTorrent(row)
 }
 
 // GetTorrentByID retrieves a torrent row by its numeric ID.
 func (db *DB) GetTorrentByID(id int64) (*Torrent, error) {
-	row := db.QueryRow(`SELECT id,info_hash,source,status,book_count,priority,added_at,indexed_at FROM torrents WHERE id=?`, id)
+	row := db.QueryRow(`SELECT id,info_hash,source,status,book_count,priority,parent_id,added_at,indexed_at FROM torrents WHERE id=?`, id)
 	return scanTorrent(row)
 }
 
 // detachedTorrentPrefix marks hidden torrent rows from the old v1 schema.
 const detachedTorrentPrefix = "shelf:"
 
-// ListTorrents returns visible torrents, excluding hidden shelf-only rows.
+// ListTorrents returns visible root torrents, excluding hidden shelf-only rows
+// and any branch attached to a root via parent_id.
 func (db *DB) ListTorrents() ([]*Torrent, error) {
-	rows, err := db.Query(`SELECT id,info_hash,source,status,book_count,priority,added_at,indexed_at FROM torrents WHERE info_hash NOT LIKE 'shelf:%' ORDER BY added_at DESC`)
+	rows, err := db.Query(`SELECT id,info_hash,source,status,book_count,priority,parent_id,added_at,indexed_at FROM torrents WHERE parent_id IS NULL AND info_hash NOT LIKE 'shelf:%' ORDER BY added_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -339,6 +451,111 @@ func (db *DB) ListTorrents() ([]*Torrent, error) {
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// ListTorrentChildren returns the direct branches attached to a root torrent.
+func (db *DB) ListTorrentChildren(rootID int64) ([]*Torrent, error) {
+	rows, err := db.Query(`SELECT id,info_hash,source,status,book_count,priority,parent_id,added_at,indexed_at FROM torrents WHERE parent_id=? ORDER BY added_at`, rootID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Torrent
+	for rows.Next() {
+		t, err := scanTorrent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// CountTorrentChildren returns the number of direct branches of a root.
+func (db *DB) CountTorrentChildren(rootID int64) (int, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM torrents WHERE parent_id=?`, rootID).Scan(&n)
+	return n, err
+}
+
+// UpdateTorrentParent reattaches a branch to a new root (or makes it a root).
+func (db *DB) UpdateTorrentParent(infoHash string, parentID int64) error {
+	var err error
+	if parentID == 0 {
+		_, err = db.Exec(`UPDATE torrents SET parent_id=NULL WHERE info_hash=?`, infoHash)
+	} else {
+		_, err = db.Exec(`UPDATE torrents SET parent_id=? WHERE info_hash=?`, parentID, infoHash)
+	}
+	return err
+}
+
+// ReplaceRootReattach moves every non-absorbed child of the old root to the new
+// root id and deletes the old root row in a single transaction. Absorbed child
+// hashes are skipped here and deleted through the full branch path by the
+// caller. If any statement fails the whole transaction rolls back, so children
+// are never left pointing at a deleted root.
+func (db *DB) ReplaceRootReattach(oldRootID, newRootID int64, absorbed []string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	absorbedSet := make(map[string]bool, len(absorbed))
+	for _, a := range absorbed {
+		absorbedSet[strings.ToLower(strings.TrimSpace(a))] = true
+	}
+
+	rows, err := tx.Query(`SELECT id, info_hash FROM torrents WHERE parent_id=?`, oldRootID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	type childRow struct {
+		id       int64
+		infoHash string
+	}
+	var children []childRow
+	for rows.Next() {
+		var c childRow
+		if err := rows.Scan(&c.id, &c.infoHash); err != nil {
+			return err
+		}
+		children = append(children, c)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, c := range children {
+		if absorbedSet[strings.ToLower(strings.TrimSpace(c.infoHash))] {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE torrents SET parent_id=? WHERE id=?`, newRootID, c.id); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.Exec(`DELETE FROM torrents WHERE id=?`, oldRootID); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	db.InvalidateCatalogCache()
+	return nil
+}
+
+// DeleteTorrentByID removes a torrent row by numeric ID without orphan cleanup.
+func (db *DB) DeleteTorrentByID(id int64) error {
+	_, err := db.Exec(`DELETE FROM torrents WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	db.InvalidateCatalogCache()
+	return nil
 }
 
 // DeleteTorrent removes a torrent and then cleans orphan catalog rows.
@@ -423,9 +640,13 @@ func scanTorrent(s scanner) (*Torrent, error) {
 	var t Torrent
 	var addedStr string
 	var indexedStr *string
-	err := s.Scan(&t.ID, &t.InfoHash, &t.Source, &t.Status, &t.BookCount, &t.Priority, &addedStr, &indexedStr)
+	var parent sql.NullInt64
+	err := s.Scan(&t.ID, &t.InfoHash, &t.Source, &t.Status, &t.BookCount, &t.Priority, &parent, &addedStr, &indexedStr)
 	if err != nil {
 		return nil, err
+	}
+	if parent.Valid {
+		t.ParentID = parent.Int64
 	}
 	t.AddedAt, _ = time.Parse(time.RFC3339, addedStr)
 	if indexedStr != nil {
@@ -448,6 +669,8 @@ type Book struct {
 	Authors         string
 	Series          string
 	SeriesNo        int
+	PrimarySeries   string
+	PrimarySeriesNo int
 	Genre           string
 	Lang            string
 	Year            int
@@ -481,6 +704,7 @@ type BookSource struct {
 	LibID       string
 	LibRate     int
 	DateAdded   string
+	EditionID   int64
 	TorrentHash string
 	TorrentName string
 	Priority    int
@@ -563,6 +787,7 @@ type SearchParams struct {
 	Ext          string
 	Year         int
 	MinRate      int
+	SeriesID     int64
 	TorrentID    int64
 	TorrentHash  string
 	ContentType  string
@@ -582,6 +807,18 @@ func (db *DB) SearchBooks(q, author, series string, page, pageSize int) ([]Book,
 // SearchBooksAdvanced returns one card per unique book and attaches every
 // available physical source to it.
 func (db *DB) SearchBooksAdvanced(p SearchParams) ([]Book, int, error) {
+	if p.SeriesID == 0 && strings.TrimSpace(p.Series) != "" {
+		// A series tag is an exact series name even though the free-form
+		// filter uses substring matching. Resolving it to an id lets the
+		// result rows keep the opened series as their context instead of the
+		// arbitrary primary series of a work merged across translations.
+		if id, err := db.exactSeriesID(p.Series); err == nil {
+			p.SeriesID = id
+			if id > 0 {
+				p.Series = ""
+			}
+		}
+	}
 	books, total, err := db.searchBooks(p, false)
 	if err != nil {
 		return nil, 0, err
@@ -611,6 +848,89 @@ func (db *DB) searchBooks(p SearchParams, substring bool) ([]Book, int, error) {
 	}
 	offset := (p.Page - 1) * p.PageSize
 
+	filter := db.buildSearchFilter(p, substring)
+
+	var total int
+	if err := db.queryRowRead(`SELECT COUNT(*) FROM books b`+filter.where, filter.args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("SearchBooks count: %w", err)
+	}
+
+	order := ` ORDER BY b.title COLLATE NOCASE, b.id`
+	orderArgs := []any{}
+	sortKey := strings.ToLower(strings.TrimSpace(p.Sort))
+	if p.SeriesID > 0 && (sortKey == "" || sortKey == "collection" || sortKey == "series_asc") {
+		order = ` ORDER BY
+			CASE WHEN COALESCE((SELECT x.ser_no FROM book_series x WHERE x.book_id=b.id AND x.series_id=?),0)=0 THEN 1 ELSE 0 END,
+			COALESCE((SELECT x.ser_no FROM book_series x WHERE x.book_id=b.id AND x.series_id=?),0),
+			b.title COLLATE NOCASE, b.id`
+		orderArgs = append(orderArgs, p.SeriesID, p.SeriesID)
+	} else {
+		switch sortKey {
+		case "year_desc":
+			order = ` ORDER BY COALESCE(b.year,0) DESC, b.title COLLATE NOCASE, b.id`
+		case "series_asc":
+			order = ` ORDER BY COALESCE(b.series,'') COLLATE NOCASE,
+				COALESCE((SELECT bg.ser_no FROM book_series bg WHERE bg.book_id=b.id ORDER BY bg.ser_no,bg.series_id LIMIT 1),0),
+				b.title COLLATE NOCASE, b.id`
+		case "relevance":
+			// The FTS table is contentless with detail=column (no term
+			// frequencies), so bm25() is always 0 there. Rank SQL-side by
+			// where and how the match occurs: title > author > series, exact
+			// / prefix / word start / substring. Works for FTS and fallback.
+			if query := strings.TrimSpace(p.Query); query != "" {
+				order = ` ORDER BY bt_best_rank(b.title, b.authors, COALESCE(b.series,''), ?),
+					b.title COLLATE NOCASE, b.id`
+				orderArgs = append(orderArgs, query)
+			}
+		}
+	}
+	dataArgs := append(append([]any{}, filter.args...), orderArgs...)
+	dataArgs = append(dataArgs, p.PageSize, offset)
+	rows, err := db.queryRead(bookSelect+filter.where+order+` LIMIT ? OFFSET ?`, dataArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("SearchBooks query: %w", err)
+	}
+	var out []Book
+	for rows.Next() {
+		bk, err := scanBook(rows)
+		if err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		out = append(out, *bk)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, 0, err
+	}
+	rows.Close()
+
+	if p.SeriesID > 0 {
+		if err := db.applySeriesContext(out, p.SeriesID); err != nil {
+			return nil, 0, err
+		}
+	}
+
+	for i := range out {
+		sources, err := db.ListSources(out[i].ID)
+		if err != nil {
+			return nil, 0, err
+		}
+		out[i].Sources = sources
+	}
+	return out, total, nil
+}
+
+// searchFilter is the reusable WHERE clause of a catalog search. It is kept
+// separate so collection discovery and the normal book list always agree on
+// which books match the query.
+type searchFilter struct {
+	where   string
+	args    []any
+	ftsText string
+}
+
+func (db *DB) buildSearchFilter(p SearchParams, substring bool) searchFilter {
 	conditions := []string{`(
 		EXISTS (SELECT 1 FROM book_sources src WHERE src.book_id=b.id)
 		OR EXISTS (SELECT 1 FROM my_shelf sh WHERE sh.book_id=b.id)
@@ -623,25 +943,30 @@ func (db *DB) searchBooks(p SearchParams, substring bool) ([]Book, int, error) {
 			conditions = append(conditions, `b.id IN (SELECT rowid FROM books_fts WHERE books_fts MATCH ?)`)
 			args = append(args, fts)
 		} else {
-			like := "%" + strings.TrimSpace(p.Query) + "%"
-			conditions = append(conditions, `(b.title LIKE ? COLLATE NOCASE OR b.authors LIKE ? COLLATE NOCASE)`)
-			args = append(args, like, like)
+			query := strings.TrimSpace(p.Query)
+			conditions = append(conditions, `(bt_contains(b.title, ?) OR bt_contains(b.authors, ?) OR bt_contains(COALESCE(b.series,''), ?))`)
+			args = append(args, query, query, query)
 		}
 	}
 	if p.Author != "" {
-		conditions = append(conditions, `b.authors LIKE ?`)
-		args = append(args, "%"+p.Author+"%")
+		conditions = append(conditions, `bt_contains(b.authors, ?)`)
+		args = append(args, p.Author)
 	}
 	if p.Title != "" {
-		conditions = append(conditions, `b.title LIKE ?`)
-		args = append(args, "%"+p.Title+"%")
+		conditions = append(conditions, `bt_contains(b.title, ?)`)
+		args = append(args, p.Title)
 	}
 	if p.Series != "" {
 		conditions = append(conditions, `b.id IN (
 			SELECT bs.book_id FROM book_series bs
 			JOIN series_dict sd ON sd.id=bs.series_id
-			WHERE sd.name LIKE ?)`)
-		args = append(args, "%"+p.Series+"%")
+			WHERE bt_contains(sd.name, ?))`)
+		args = append(args, p.Series)
+	}
+	if p.SeriesID > 0 {
+		conditions = append(conditions, `b.id IN (
+			SELECT bs.book_id FROM book_series bs WHERE bs.series_id=?)`)
+		args = append(args, p.SeriesID)
 	}
 	if p.Genre != "" {
 		conditions = append(conditions, `b.id IN (
@@ -685,16 +1010,14 @@ func (db *DB) searchBooks(p SearchParams, substring bool) ([]Book, int, error) {
 		args = append(args, p.MinRate)
 	}
 	if p.TorrentID > 0 {
-		conditions = append(conditions, `b.id IN (
-			SELECT book_id FROM book_sources WHERE torrent_id=?)`)
-		args = append(args, p.TorrentID)
+		cond, cargs := torrentIDCondition(p.TorrentID)
+		conditions = append(conditions, `b.id IN (SELECT book_id FROM book_sources WHERE `+cond+`)`)
+		args = append(args, cargs...)
 	}
 	if hash := strings.ToLower(strings.TrimSpace(p.TorrentHash)); hash != "" {
-		conditions = append(conditions, `b.id IN (
-			SELECT src.book_id FROM book_sources src
-			JOIN torrents t ON t.id=src.torrent_id
-			WHERE t.info_hash=?)`)
-		args = append(args, hash)
+		cond, cargs := torrentHashCondition(hash)
+		conditions = append(conditions, `b.id IN (`+cond+`)`)
+		args = append(args, cargs...)
 	}
 	if p.FavoriteOnly {
 		conditions = append(conditions, `b.dedup_hash IN (
@@ -704,74 +1027,82 @@ func (db *DB) searchBooks(p SearchParams, substring bool) ([]Book, int, error) {
 	if len(conditions) > 0 {
 		where = " WHERE " + strings.Join(conditions, " AND ")
 	}
+	return searchFilter{where: where, args: args, ftsText: ftsText}
+}
 
-	var total int
-	if err := db.queryRowRead(`SELECT COUNT(*) FROM books b`+where, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("SearchBooks count: %w", err)
+// applySeriesContext makes a collection view show the series that the user
+// actually opened instead of the arbitrary primary series stored on a merged
+// work card. The physical sources are still aggregated at the work level.
+func (db *DB) applySeriesContext(books []Book, seriesID int64) error {
+	if len(books) == 0 {
+		return nil
 	}
-
-	order := ` ORDER BY b.title COLLATE NOCASE, b.id`
-	orderArgs := []any{}
-	switch strings.ToLower(strings.TrimSpace(p.Sort)) {
-	case "year_desc":
-		order = ` ORDER BY COALESCE(b.year,0) DESC, b.title COLLATE NOCASE, b.id`
-	case "series_asc":
-		order = ` ORDER BY COALESCE(b.series,'') COLLATE NOCASE,
-			COALESCE((SELECT bg.ser_no FROM book_series bg WHERE bg.book_id=b.id ORDER BY bg.ser_no,bg.series_id LIMIT 1),0),
-			b.title COLLATE NOCASE, b.id`
-	case "relevance":
-		if ftsText != "" {
-			order = ` ORDER BY COALESCE((
-				SELECT bm25(books_fts) FROM books_fts
-				WHERE books_fts MATCH ? AND rowid=b.id), 0), b.id`
-			orderArgs = append(orderArgs, ftsText)
-		}
+	var name string
+	if err := db.queryRowRead(`SELECT name FROM series_dict WHERE id=?`, seriesID).Scan(&name); err != nil {
+		return fmt.Errorf("series context: %w", err)
 	}
-	dataArgs := append(append([]any{}, args...), orderArgs...)
-	dataArgs = append(dataArgs, p.PageSize, offset)
-	rows, err := db.queryRead(bookSelect+where+order+` LIMIT ? OFFSET ?`, dataArgs...)
+	placeholders := make([]string, len(books))
+	args := make([]any, 0, len(books)+1)
+	args = append(args, seriesID)
+	for i := range books {
+		placeholders[i] = "?"
+		args = append(args, books[i].ID)
+	}
+	rows, err := db.queryRead(`SELECT book_id, ser_no FROM book_series
+		WHERE series_id=? AND book_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("SearchBooks query: %w", err)
+		return fmt.Errorf("series context: %w", err)
 	}
-	var out []Book
+	defer rows.Close()
+	numbers := make(map[int64]int, len(books))
 	for rows.Next() {
-		bk, err := scanBook(rows)
-		if err != nil {
-			rows.Close()
-			return nil, 0, err
+		var id int64
+		var no int
+		if err := rows.Scan(&id, &no); err != nil {
+			return err
 		}
-		out = append(out, *bk)
+		numbers[id] = no
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, 0, err
+		return err
 	}
-	rows.Close()
-
-	for i := range out {
-		sources, err := db.ListSources(out[i].ID)
-		if err != nil {
-			return nil, 0, err
+	for i := range books {
+		if books[i].PrimarySeries == "" {
+			books[i].PrimarySeries = books[i].Series
+			books[i].PrimarySeriesNo = books[i].SeriesNo
 		}
-		out[i].Sources = sources
+		books[i].Series = name
+		books[i].SeriesNo = numbers[books[i].ID]
 	}
-	return out, total, nil
+	return nil
+}
+
+// exactSeriesID resolves a series tag to its dictionary id. It returns 0 for
+// partial filter input so the free-form series filter keeps working.
+func (db *DB) exactSeriesID(name string) (int64, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, nil
+	}
+	var id int64
+	err := db.queryRowRead(`SELECT id FROM series_dict WHERE name = ? LIMIT 1`, name).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return id, err
 }
 
 const bookSelect = `
 	SELECT b.id,b.dedup_hash,b.title,b.authors,COALESCE(b.series,''),COALESCE(b.lang,''),COALESCE(b.year,0),
 	       COALESCE(bs.torrent_id,0),COALESCE(a.name,''),COALESCE(bs.file_name,''),
-	       COALESCE(
-	           (SELECT s.ext FROM book_sources s
-	            WHERE s.book_id=b.id AND lower(s.ext) NOT IN ` + audioExtSQL + `
-	            ORDER BY CASE lower(s.ext)
-	                WHEN 'fb2' THEN 0 WHEN 'epub' THEN 1 WHEN 'pdf' THEN 2
-	                WHEN 'djvu' THEN 3 WHEN 'mobi' THEN 4 WHEN 'txt' THEN 5 ELSE 9 END,
-	                (s.archive_id IS NULL),s.id LIMIT 1),
-	           CASE WHEN EXISTS(SELECT 1 FROM book_sources sx WHERE sx.book_id=b.id AND lower(sx.ext) IN ` + audioExtSQL + `)
-	                THEN 'audio' ELSE COALESCE(bs.ext,'') END),
-	       COALESCE((SELECT SUM(s.file_size) FROM book_sources s WHERE s.book_id=b.id AND lower(s.ext) IN ` + audioExtSQL + `),
-	                COALESCE(bs.file_size,0)),
+	       CASE WHEN lower(COALESCE(bs.ext,'')) IN ` + audioExtSQL + `
+	            THEN 'audio' ELSE COALESCE(bs.ext,'') END,
+	       CASE WHEN lower(COALESCE(bs.ext,'')) IN ` + audioExtSQL + `
+	            THEN COALESCE(
+	                (SELECT SUM(s.file_size) FROM book_sources s
+	                 WHERE s.book_id=b.id AND lower(s.ext) IN ` + audioExtSQL + `),
+	                COALESCE(bs.file_size,0))
+	            ELSE COALESCE(bs.file_size,0) END,
 	       COALESCE(bs.lib_id,''),COALESCE(bs.lib_rate,0),COALESCE(bs.date_added,''),
 	       COALESCE((SELECT bg.ser_no FROM book_series bg WHERE bg.book_id=b.id ORDER BY bg.ser_no,bg.series_id LIMIT 1),0),
 	       COALESCE((SELECT GROUP_CONCAT(gd.code,':') FROM book_genres bg JOIN genres_dict gd ON gd.id=bg.genre_id WHERE bg.book_id=b.id),''),
@@ -783,7 +1114,12 @@ const bookSelect = `
 	LEFT JOIN user_book_meta um ON um.dedup_hash=b.dedup_hash
 	LEFT JOIN book_sources bs ON bs.id=(
 	    SELECT id FROM book_sources WHERE book_id=b.id
-	    ORDER BY (archive_id IS NULL),id LIMIT 1)
+	    ORDER BY (lower(ext) IN ` + audioExtSQL + `),
+	             CASE lower(ext)
+	                 WHEN 'fb2' THEN 0 WHEN 'epub' THEN 1 WHEN 'azw3' THEN 2
+	                 WHEN 'mobi' THEN 3 WHEN 'pdf' THEN 4 WHEN 'djvu' THEN 5
+	                 WHEN 'txt' THEN 6 ELSE 7 END,
+	             (archive_id IS NULL),id LIMIT 1)
 	LEFT JOIN archives a ON a.id=bs.archive_id`
 
 func scanBook(s scanner) (*Book, error) {
@@ -849,12 +1185,34 @@ func (db *DB) FindDedupHashByTitleAuthors(title, authors string) (string, error)
 	return hash, err
 }
 
+// GetBookSource resolves a single physical source by id across all books.
+func (db *DB) GetBookSource(sourceID int64) (*BookSource, error) {
+	row := db.queryRowRead(`
+		SELECT bs.id,bs.book_id,bs.torrent_id,COALESCE(bs.archive_id,0),COALESCE(a.name,''),
+		       bs.file_name,bs.ext,bs.file_size,bs.lib_id,bs.lib_rate,bs.date_added,
+		       t.info_hash,t.priority,COALESCE(bs.edition_id,0)
+		FROM book_sources bs
+		JOIN torrents t ON t.id=bs.torrent_id
+		LEFT JOIN archives a ON a.id=bs.archive_id
+		WHERE bs.id=?`, sourceID)
+	var src BookSource
+	if err := row.Scan(
+		&src.ID, &src.BookID, &src.TorrentID, &src.ArchiveID, &src.ArchiveName,
+		&src.FileName, &src.Ext, &src.FileSize, &src.LibID, &src.LibRate,
+		&src.DateAdded, &src.TorrentHash, &src.Priority, &src.EditionID,
+	); err != nil {
+		return nil, err
+	}
+	src.TorrentName = src.TorrentHash
+	return &src, nil
+}
+
 // ListSources returns all physical sources of a book.
 func (db *DB) ListSources(bookID int64) ([]BookSource, error) {
 	rows, err := db.queryRead(`
 		SELECT bs.id,bs.book_id,bs.torrent_id,COALESCE(bs.archive_id,0),COALESCE(a.name,''),
 		       bs.file_name,bs.ext,bs.file_size,bs.lib_id,bs.lib_rate,bs.date_added,
-		       t.info_hash,t.priority
+		       t.info_hash,t.priority,COALESCE(bs.edition_id,0)
 		FROM book_sources bs
 		JOIN torrents t ON t.id=bs.torrent_id
 		LEFT JOIN archives a ON a.id=bs.archive_id
@@ -869,7 +1227,7 @@ func (db *DB) ListSources(bookID int64) ([]BookSource, error) {
 		if err := rows.Scan(
 			&src.ID, &src.BookID, &src.TorrentID, &src.ArchiveID, &src.ArchiveName,
 			&src.FileName, &src.Ext, &src.FileSize, &src.LibID, &src.LibRate,
-			&src.DateAdded, &src.TorrentHash, &src.Priority,
+			&src.DateAdded, &src.TorrentHash, &src.Priority, &src.EditionID,
 		); err != nil {
 			return nil, err
 		}
@@ -987,6 +1345,9 @@ func (db *DB) DeleteBooksByTorrent(torrentID int64) error {
 	if err := cleanupOrphanBooksTx(tx); err != nil {
 		return err
 	}
+	if err := cleanupOrphanDictionariesTx(tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -1082,8 +1443,12 @@ func cleanupOrphanDictionariesTx(tx *sql.Tx) error {
 	for _, q := range []string{
 		`DELETE FROM archives WHERE NOT EXISTS (
 			SELECT 1 FROM book_sources s WHERE s.archive_id=archives.id)`,
+		`DELETE FROM editions WHERE NOT EXISTS (
+			SELECT 1 FROM book_sources s WHERE s.edition_id=editions.id)`,
 		`DELETE FROM series_dict WHERE NOT EXISTS (
-			SELECT 1 FROM book_series bs WHERE bs.series_id=series_dict.id)`,
+			SELECT 1 FROM book_series bs WHERE bs.series_id=series_dict.id)
+			AND NOT EXISTS (
+			SELECT 1 FROM editions e WHERE e.series_id=series_dict.id)`,
 		`DELETE FROM genres_dict WHERE NOT EXISTS (
 			SELECT 1 FROM book_genres bg WHERE bg.genre_id=genres_dict.id)`,
 		`DELETE FROM user_book_meta WHERE NOT EXISTS (
@@ -1143,6 +1508,7 @@ type ShelfItem struct {
 	ISBN        string
 	Translators string
 	HasCover    bool
+	CoverState  string // unknown | has | none
 	AddedAt     time.Time
 	Book        Book
 }
@@ -1150,14 +1516,19 @@ type ShelfItem struct {
 // AddToShelf registers a downloaded book on "My Shelf". It is idempotent: an
 // existing entry for the same book is updated.
 func (db *DB) AddToShelf(bookID int64, localPath string, cover []byte, annotation string) error {
+	state := "unknown"
+	if len(cover) > 0 {
+		state = "has"
+	}
 	_, err := db.Exec(`
-		INSERT INTO my_shelf(book_id, local_path, cover_data, annotation)
-		VALUES (?,?,?,?)
+		INSERT INTO my_shelf(book_id, local_path, cover_data, cover_state, annotation, sort_order)
+		VALUES (?,?,?,?,?, (SELECT COALESCE(MAX(sort_order),0)+1 FROM my_shelf))
 		ON CONFLICT(book_id) DO UPDATE SET
 		    local_path=excluded.local_path,
-		    cover_data=COALESCE(excluded.cover_data, my_shelf.cover_data),
+		    cover_data=CASE WHEN excluded.cover_state='has' THEN excluded.cover_data ELSE my_shelf.cover_data END,
+		    cover_state=CASE WHEN excluded.cover_state='has' THEN 'has' ELSE my_shelf.cover_state END,
 		    annotation=CASE WHEN excluded.annotation<>'' THEN excluded.annotation ELSE my_shelf.annotation END`,
-		bookID, localPath, cover, annotation,
+		bookID, localPath, cover, state, annotation,
 	)
 	if err != nil {
 		return err
@@ -1191,13 +1562,19 @@ func (db *DB) GetShelfItem(id int64) (*ShelfItem, error) {
 
 // SetShelfCover stores an extracted cover image for a shelf entry.
 func (db *DB) SetShelfCover(id int64, cover []byte) error {
-	_, err := db.Exec(`UPDATE my_shelf SET cover_data=? WHERE id=?`, cover, id)
+	_, err := db.Exec(`UPDATE my_shelf SET cover_data=?, cover_state='has' WHERE id=?`, cover, id)
+	return err
+}
+
+// SetShelfCoverState records the cover resolution state for a shelf entry.
+func (db *DB) SetShelfCoverState(id int64, state string) error {
+	_, err := db.Exec(`UPDATE my_shelf SET cover_state=? WHERE id=?`, state, id)
 	return err
 }
 
 // ListShelf returns all downloaded books, newest first.
 func (db *DB) ListShelf() ([]ShelfItem, error) {
-	rows, err := db.queryRead(shelfSelect + ` ORDER BY s.added_at DESC, s.id DESC`)
+	rows, err := db.queryRead(shelfSelect + ` ORDER BY CASE WHEN s.sort_order>0 THEN 0 ELSE 1 END, s.sort_order, s.added_at DESC, s.id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1287,7 +1664,8 @@ const shelfSelect = `
 	SELECT s.id,s.book_id,s.local_path,COALESCE(s.annotation,''),
 	       COALESCE(s.publisher,''),COALESCE(s.city,''),COALESCE(s.pub_year,''),
 	       COALESCE(s.isbn,''),COALESCE(s.translators,''),
-	       s.cover_data IS NOT NULL AND length(s.cover_data)>0,s.added_at,
+	       s.cover_data IS NOT NULL AND length(s.cover_data)>0,
+	       COALESCE(s.cover_state,'unknown'),s.added_at,
 	       b.id,b.dedup_hash,b.title,b.authors,COALESCE(b.series,''),COALESCE(b.lang,''),COALESCE(b.year,0),
 	       COALESCE(bs.torrent_id,0),COALESCE(a.name,''),COALESCE(bs.file_name,''),
 	       COALESCE(
@@ -1322,7 +1700,7 @@ func scanShelfItem(s scanner) (*ShelfItem, error) {
 	if err := s.Scan(
 		&it.ID, &it.BookID, &it.LocalPath, &it.Annotation,
 		&it.Publisher, &it.City, &it.PubYear, &it.ISBN, &it.Translators,
-		&hasCover, &addedStr,
+		&hasCover, &it.CoverState, &addedStr,
 		&it.Book.ID, &it.Book.DedupHash, &it.Book.Title, &it.Book.Authors,
 		&it.Book.Series, &it.Book.Lang, &it.Book.Year,
 		&it.Book.TorrentID, &it.Book.ArchiveName, &it.Book.FileName, &it.Book.Ext,
@@ -1701,9 +2079,22 @@ func catalogBookIDSubquery(torrentHash string) (string, []any) {
 	if torrentHash == "" {
 		return `(SELECT id FROM books)`, nil
 	}
+	return torrentHashCondition(torrentHash)
+}
+
+// torrentHashCondition matches the books of a root torrent and of every branch
+// attached to it (parent_id). A child hash matches only its own books, because
+// nesting is forbidden and no torrent can have a branch as its parent.
+func torrentHashCondition(hash string) (string, []any) {
 	return `(SELECT src.book_id FROM book_sources src
 		JOIN torrents t ON t.id=src.torrent_id
-		WHERE t.info_hash=?)`, []any{torrentHash}
+		WHERE t.info_hash=? OR t.parent_id=(SELECT id FROM torrents WHERE info_hash=?))`, []any{hash, hash}
+}
+
+// torrentIDCondition matches the books of a torrent id and of every branch
+// attached to it.
+func torrentIDCondition(id int64) (string, []any) {
+	return `torrent_id=? OR torrent_id IN (SELECT id FROM torrents WHERE parent_id=?)`, []any{id, id}
 }
 
 func scanFacets(rows *sql.Rows) ([]CatalogFacet, error) {
@@ -1827,7 +2218,7 @@ func (db *DB) listDictionaryFacets(dict, link, column, nameColumn, query string,
 	}
 	sqlText := fmt.Sprintf(`SELECT d.%s, COUNT(*) FROM %s d
 		JOIN %s x ON x.%s=d.id
-		WHERE (?='' OR d.%s LIKE '%%'||?||'%%')
+		WHERE (?='' OR bt_contains(d.%s, ?))
 		AND (
 			EXISTS (SELECT 1 FROM book_sources src WHERE src.book_id=x.book_id)
 			OR EXISTS (SELECT 1 FROM my_shelf sh WHERE sh.book_id=x.book_id)
@@ -1872,6 +2263,12 @@ func (db *DB) Vacuum() error {
 		return err
 	}
 	if err := db.migrateDedupV2(); err != nil {
+		return err
+	}
+	if err := db.migrateDedupV3(); err != nil {
+		return err
+	}
+	if err := db.migrateDedupV4(); err != nil {
 		return err
 	}
 	if err := db.optimizeFTS(context.Background()); err != nil {

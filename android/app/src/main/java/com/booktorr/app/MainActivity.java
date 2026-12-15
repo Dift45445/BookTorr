@@ -2,6 +2,7 @@ package com.booktorr.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -33,12 +34,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
     private static final String TAG = "BookTorr";
     private static final String SERVER_URL = "http://127.0.0.1:8090";
     private static final int NOTIFICATION_PERMISSION = 41;
+    private static final int LEGACY_STORAGE_PERMISSION = 42;
     private static final int FILE_CHOOSER_REQUEST = 51;
 
     // E-Ink readers need the Web UI to switch to its high-contrast layout, so
@@ -53,6 +56,24 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean pageLoaded = false;
     private ValueCallback<Uri[]> filePathCallback;
+    private boolean fileChooserActive = false;
+    private boolean localServerRequested = false;
+    private boolean localServerStoppedInBackground = false;
+    private static final long BACKGROUND_STOP_DELAY_MS = 10_000L;
+    private final Runnable backgroundStop = new Runnable() {
+        @Override
+        public void run() {
+            if (BookTorrService.isBackgroundServerEnabled(MainActivity.this)) return;
+            if (isFinishing() || isDestroyed()) return;
+            stopService(new Intent(MainActivity.this, BookTorrService.class));
+            localServerRequested = false;
+            localServerStoppedInBackground = true;
+        }
+    };
+
+    private boolean remoteOnlyMode() {
+        return !BookTorrService.shouldUseLocalServer(this);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -77,6 +98,11 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
+                // about:blank is the WebView's initial page; treating it as a
+                // loaded app page leaves a white screen on cold starts.
+                if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
+                    return;
+                }
                 pageLoaded = true;
                 progress.setVisibility(View.GONE);
             }
@@ -100,21 +126,30 @@ public class MainActivity extends Activity {
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
-            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback,
+            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback,
                                              FileChooserParams fileChooserParams) {
-                if (filePathCallback != null) {
-                    filePathCallback.onReceiveValue(null);
+                if (callback == null) return false;
+                // A previous chooser callback must be cancelled, never the new one:
+                // WebView expects exactly one onReceiveValue call for each chooser.
+                if (MainActivity.this.filePathCallback != null) {
+                    MainActivity.this.filePathCallback.onReceiveValue(null);
+                    MainActivity.this.filePathCallback = null;
                 }
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.setType("*/*");
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                boolean multiple = fileChooserParams != null
+                        && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
                 try {
-                    MainActivity.this.filePathCallback = filePathCallback;
+                    MainActivity.this.filePathCallback = callback;
+                    fileChooserActive = true;
                     startActivityForResult(intent, FILE_CHOOSER_REQUEST);
                 } catch (Exception err) {
                     Log.w(TAG, "cannot open file chooser", err);
-                    filePathCallback.onReceiveValue(null);
+                    fileChooserActive = false;
+                    MainActivity.this.filePathCallback = null;
+                    callback.onReceiveValue(null);
                     return false;
                 }
                 return true;
@@ -132,25 +167,60 @@ public class MainActivity extends Activity {
         }
 
         requestNotificationPermission();
+        requestLegacyStoragePermission();
 
-        boolean remote = prefs.getBoolean(BookTorrService.KEY_REMOTE_MODE, false);
-        boolean stopLocal = prefs.getBoolean(BookTorrService.KEY_STOP_LOCAL, false);
-        String remoteUrl = prefs.getString(BookTorrService.KEY_REMOTE_URL, "");
-        if (!remote || !stopLocal) {
+        if (!remoteOnlyMode()) {
+            localServerRequested = true;
             ContextCompat.startForegroundService(this, new Intent(this, BookTorrService.class));
         } else {
-            Intent stop = new Intent(this, BookTorrService.class);
-            stop.setAction(BookTorrService.ACTION_STOP);
-            startService(stop);
+            stopService(new Intent(this, BookTorrService.class));
         }
-        if (remote && stopLocal && remoteUrl != null && !remoteUrl.isEmpty()) {
-            pageLoaded = true;
+        if (remoteOnlyMode()) {
+            String remoteUrl = prefs.getString(BookTorrService.KEY_REMOTE_URL, "");
+            pageLoaded = false;
+            progress.setVisibility(View.VISIBLE);
             webView.loadUrl(remoteUrl);
         } else {
             waitForServer();
         }
 
         handleTorrentIntent(getIntent());
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        handler.removeCallbacks(backgroundStop);
+        if (webView != null) {
+            webView.onResume();
+            webView.resumeTimers();
+        }
+        if (localServerStoppedInBackground) {
+            localServerStoppedInBackground = false;
+            if (!remoteOnlyMode()) {
+                localServerRequested = true;
+                ContextCompat.startForegroundService(this, new Intent(this, BookTorrService.class));
+                waitForServer();
+            }
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (webView != null) {
+            webView.onPause();
+            webView.pauseTimers();
+        }
+        if (isChangingConfigurations()) return;
+        if (BookTorrService.isBackgroundServerEnabled(this)) return;
+        if (remoteOnlyMode()) return;
+        if (fileChooserActive) return;
+        if (!localServerRequested) return;
+        handler.removeCallbacks(backgroundStop);
+        // Give short trips to the file picker/reader time to return before
+        // shutting the local engine down and releasing its wake locks.
+        handler.postDelayed(backgroundStop, BACKGROUND_STOP_DELAY_MS);
     }
 
     @Override
@@ -163,15 +233,25 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == FILE_CHOOSER_REQUEST) {
-            if (filePathCallback != null) {
-                Uri[] result = null;
-                if (resultCode == RESULT_OK && data != null) {
-                    Uri uri = data.getData();
-                    if (uri != null) result = new Uri[]{uri};
+            fileChooserActive = false;
+            ValueCallback<Uri[]> callback = filePathCallback;
+            filePathCallback = null;
+            if (callback == null) return;
+            Uri[] result = null;
+            if (resultCode == RESULT_OK && data != null) {
+                ClipData clip = data.getClipData();
+                if (clip != null && clip.getItemCount() > 0) {
+                    ArrayList<Uri> uris = new ArrayList<>();
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        Uri uri = clip.getItemAt(i).getUri();
+                        if (uri != null) uris.add(uri);
+                    }
+                    if (!uris.isEmpty()) result = uris.toArray(new Uri[0]);
+                } else if (data.getData() != null) {
+                    result = new Uri[]{data.getData()};
                 }
-                filePathCallback.onReceiveValue(result);
-                filePathCallback = null;
             }
+            callback.onReceiveValue(result);
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
@@ -297,7 +377,7 @@ public class MainActivity extends Activity {
                     ? "Торрент добавлен: " + fileName
                     : "Не удалось добавить торрент";
             handler.post(() -> {
-                if (webView != null) webView.reload();
+                showMainPage(true);
                 Toast.makeText(MainActivity.this, toastMessage, Toast.LENGTH_SHORT).show();
             });
         } catch (Exception err) {
@@ -367,13 +447,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** API 24-28 needs legacy storage permission to mirror books into Downloads/BookTorr. */
+    private void requestLegacyStoragePermission() {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                    LEGACY_STORAGE_PERMISSION);
+        }
+    }
+
     private void waitForServer() {
         new Thread(() -> {
             for (int i = 0; i < 120; i++) {
                 if (isServerReady()) {
-                    handler.post(() -> {
-                        if (!pageLoaded) webView.loadUrl(SERVER_URL + "/");
-                    });
+                    handler.post(() -> showMainPage(false));
                     return;
                 }
                 try {
@@ -409,11 +498,10 @@ public class MainActivity extends Activity {
     public void reloadWebView() {
         runOnUiThread(() -> {
             if (webView == null) return;
-            boolean remote = prefs.getBoolean(BookTorrService.KEY_REMOTE_MODE, false);
-            boolean stopLocal = prefs.getBoolean(BookTorrService.KEY_STOP_LOCAL, false);
             String remoteUrl = prefs.getString(BookTorrService.KEY_REMOTE_URL, "");
-            if (remote && stopLocal && remoteUrl != null && !remoteUrl.isEmpty()) {
-                pageLoaded = true;
+            if (remoteOnlyMode()) {
+                pageLoaded = false;
+                progress.setVisibility(View.VISIBLE);
                 webView.loadUrl(remoteUrl);
                 return;
             }
@@ -421,6 +509,35 @@ public class MainActivity extends Activity {
             progress.setVisibility(View.VISIBLE);
             waitForServer();
         });
+    }
+
+    /** Returns the URL of the main Web UI for the current local/remote mode. */
+    private String homeUrl() {
+        String remoteUrl = prefs.getString(BookTorrService.KEY_REMOTE_URL, "");
+        if (remoteOnlyMode()) {
+            return remoteUrl;
+        }
+        return SERVER_URL + "/";
+    }
+
+    /**
+     * Shows the main UI without relying on reload(): on a cold start opened from
+     * a file manager the WebView is still at about:blank, and reload() would
+     * keep it blank (white screen).
+     */
+    private void showMainPage(boolean reloadIfLoaded) {
+        if (webView == null) return;
+        String target = homeUrl();
+        String current = webView.getUrl();
+        boolean onTarget = current != null && !current.equals("about:blank")
+                && current.startsWith(target);
+        if (onTarget) {
+            if (pageLoaded && reloadIfLoaded) webView.reload();
+            return;
+        }
+        pageLoaded = false;
+        progress.setVisibility(View.VISIBLE);
+        webView.loadUrl(target);
     }
 
     @Override
@@ -434,6 +551,17 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacks(backgroundStop);
+        if (!isChangingConfigurations()
+                && !BookTorrService.isBackgroundServerEnabled(this)
+                && localServerRequested) {
+            stopService(new Intent(this, BookTorrService.class));
+            localServerRequested = false;
+        }
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
         if (webView != null) {
             webView.removeJavascriptInterface("BookTorr");
             webView.destroy();

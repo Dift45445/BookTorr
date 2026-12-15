@@ -333,6 +333,16 @@ type ArchiveConsumer func(io.ReaderAt, int64, db.BookSource) error
 // with a reader that downloads only the requested ranges. It never downloads a
 // whole archive. ErrNotArchive is returned when the book has no archive source.
 func (m *Manager) WithBookArchive(ctx context.Context, bookID int64, ext string, progress ProgressFunc, consume ArchiveConsumer) (db.BookSource, error) {
+	return m.withBookArchive(ctx, bookID, 0, ext, progress, consume)
+}
+
+// WithBookSourceArchive is WithBookArchive restricted to one physical source
+// id. It is used when the user picked a specific format on the book card.
+func (m *Manager) WithBookSourceArchive(ctx context.Context, bookID, sourceID int64, progress ProgressFunc, consume ArchiveConsumer) (db.BookSource, error) {
+	return m.withBookArchive(ctx, bookID, sourceID, "", progress, consume)
+}
+
+func (m *Manager) withBookArchive(ctx context.Context, bookID, sourceID int64, ext string, progress ProgressFunc, consume ArchiveConsumer) (db.BookSource, error) {
 	sources, err := m.ListBookSources(bookID, ext)
 	if err != nil {
 		return db.BookSource{}, err
@@ -345,6 +355,9 @@ func (m *Manager) WithBookArchive(ctx context.Context, bookID int64, ext string,
 	}
 	var candidates []candidate
 	for _, src := range sources {
+		if sourceID != 0 && src.ID != sourceID {
+			continue
+		}
 		mh, getErr := m.get(src.TorrentHash)
 		var f *at.File
 		if getErr == nil {
@@ -457,10 +470,7 @@ func (m *Manager) prepareArchivePart(mh *managed, f *at.File) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create part directory: %w", err)
 	}
-	if err := ensureSparseFile(path, f.Length()); err != nil {
-		return fmt.Errorf("prepare %s: %w", path, err)
-	}
-	return nil
+	return m.prepareCachePart(path, f.Length())
 }
 
 // bestArchiveFile resolves an INPX archive name to the best matching file in

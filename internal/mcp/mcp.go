@@ -330,6 +330,9 @@ func (s *Server) getBookTOC(ctx context.Context, raw json.RawMessage) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	if extractor.IsDownloadOnlyExt(item.Book.Ext) {
+		return nil, fmt.Errorf("формат %s не поддерживает чтение глав: только скачивание или открытие во внешнем приложении", strings.ToLower(strings.TrimPrefix(item.Book.Ext, ".")))
+	}
 	chapters, err := booktext.ParseFile(item.LocalPath, item.Book.Ext)
 	if err != nil {
 		return nil, err
@@ -358,6 +361,9 @@ func (s *Server) readBookChapter(ctx context.Context, raw json.RawMessage) (any,
 	item, err := s.Shelf.Fetch(ctx, args.BookID)
 	if err != nil {
 		return nil, err
+	}
+	if extractor.IsDownloadOnlyExt(item.Book.Ext) {
+		return nil, fmt.Errorf("формат %s не поддерживает чтение глав: только скачивание или открытие во внешнем приложении", strings.ToLower(strings.TrimPrefix(item.Book.Ext, ".")))
 	}
 	chapters, err := booktext.ParseFile(item.LocalPath, item.Book.Ext)
 	if err != nil {
@@ -417,6 +423,24 @@ func bookMap(b db.Book) map[string]any {
 			"priority":     src.Priority,
 		})
 	}
+	formats := make([]map[string]any, 0, len(b.Sources))
+	seen := map[string]bool{}
+	for _, src := range b.Sources {
+		ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(src.Ext), "."))
+		if mcpAudioExt(ext) {
+			ext = "audio"
+		}
+		if seen[ext] {
+			continue
+		}
+		seen[ext] = true
+		formats = append(formats, map[string]any{
+			"source_id":    src.ID,
+			"ext":          ext,
+			"size":         src.FileSize,
+			"torrent_hash": src.TorrentHash,
+		})
+	}
 	return map[string]any{
 		"id":          b.ID,
 		"title":       b.Title,
@@ -432,7 +456,18 @@ func bookMap(b db.Book) map[string]any {
 		"is_favorite": b.IsFavorite,
 		"user_rating": b.UserRating,
 		"sources":     sources,
+		"formats":     formats,
 	}
+}
+
+// mcpAudioExt mirrors api.isAudioBookExt so the MCP package stays independent
+// of the api package.
+func mcpAudioExt(ext string) bool {
+	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
+	case "mp3", "m4b", "m4a", "ogg", "opus", "flac":
+		return true
+	}
+	return false
 }
 
 func toolDefinitions() []map[string]any {

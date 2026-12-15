@@ -22,4 +22,11 @@ func TestEnsureSparseFileIdempotent(t *testing.T) {
 	if st.Size() != 1<<20 {
 		t.Fatalf("size = %d, want %d", st.Size(), 1<<20)
 	}
+	allocated, err := actualDiskSize(path)
+	if err != nil {
+		t.Fatalf("actualDiskSize: %v", err)
+	}
+	if allocated > 64<<10 {
+		t.Fatalf("sparse file allocated %d bytes, want <= 64 KiB", allocated)
+	}
 }

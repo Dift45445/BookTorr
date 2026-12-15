@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	opdsNavType = "application/atom+xml;profile=opds-catalog;kind=navigation"
-	opdsAcqType = "application/atom+xml;profile=opds-catalog;kind=acquisition"
-	opdsRelAcq  = "http://opds-spec.org/acquisition"
-	opdsRelImg  = "http://opds-spec.org/image"
+	opdsNavType  = "application/atom+xml;profile=opds-catalog;kind=navigation"
+	opdsAcqType  = "application/atom+xml;profile=opds-catalog;kind=acquisition"
+	opdsRelAcq   = "http://opds-spec.org/acquisition"
+	opdsRelImg   = "http://opds-spec.org/image"
+	opdsRelThumb = "http://opds-spec.org/thumbnail"
 )
 
 type opdsLink struct {
@@ -149,6 +150,10 @@ func (s *Server) handleOPDSShelf(w http.ResponseWriter, r *http.Request) {
 		if item.HasCover {
 			entry.Links = append(entry.Links, opdsLink{
 				Rel: opdsRelImg, Href: fmt.Sprintf("%s/api/shelf/%d/cover", base, item.ID),
+				Type: "image/jpeg", Title: "Обложка",
+			})
+			entry.Links = append(entry.Links, opdsLink{
+				Rel: opdsRelThumb, Href: fmt.Sprintf("%s/api/shelf/%d/cover", base, item.ID),
 				Type: "image/jpeg", Title: "Обложка",
 			})
 		}
@@ -344,6 +349,7 @@ func (s *Server) writeOPDSAcquisition(w http.ResponseWriter, r *http.Request, ti
 	base := requestBaseURL(r)
 	feed := s.newOPDSFeed(title, base+selfPath, opdsAcqType)
 	for i := range books {
+		s.attachLiveSources(&books[i])
 		feed.Entries = append(feed.Entries, s.bookOPDSEntry(books[i], base))
 	}
 	feed.Links = append(feed.Links,
@@ -385,32 +391,68 @@ func (s *Server) bookOPDSEntry(book db.Book, base string) opdsEntry {
 	if book.CreatedAt != "" {
 		entry.Updated = book.CreatedAt
 	}
-	ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(book.Ext), "."))
-	if ext == "audio" {
-		entry.Links = append(entry.Links, opdsLink{
-			Rel: opdsRelAcq, Href: fmt.Sprintf("%s/api/books/%d/playlist.m3u8", base, book.ID),
-			Type: "audio/x-mpegurl", Title: "Аудиокнига (плейлист)",
-		})
-	} else {
-		entry.Links = append(entry.Links, opdsLink{
-			Rel: opdsRelAcq, Href: fmt.Sprintf("%s/api/books/%d/download", base, book.ID),
-			Type: opdsMIME(ext), Title: strings.ToUpper(ext),
-		})
+
+	// One <entry> per dedup card: emit one acquisition link per unique format
+	// the card actually carries (text formats first, then audio). Each link
+	// pins the chosen source_id so the client downloads exactly that copy.
+	seen := map[string]bool{}
+	var links []opdsLink
+	addLink := func(rel, href, typ, title string) {
+		if seen[typ] {
+			return
+		}
+		seen[typ] = true
+		links = append(links, opdsLink{Rel: rel, Href: href, Type: typ, Title: title})
+	}
+	for _, src := range book.Sources {
+		ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(src.Ext), "."))
+		if isAudioBookExt(ext) {
+			addLink(opdsRelAcq, fmt.Sprintf("%s/api/books/%d/playlist.m3u8?source_id=%d", base, book.ID, src.ID),
+				"audio/x-mpegurl", "Аудиокнига (плейлист)")
+			continue
+		}
+		if ext == "" {
+			continue
+		}
+		addLink(opdsRelAcq, fmt.Sprintf("%s/api/books/%d/download?source_id=%d", base, book.ID, src.ID),
+			opdsMIME(ext), strings.ToUpper(ext))
 		if ext == "fb2" {
-			entry.Links = append(entry.Links, opdsLink{
-				Rel: opdsRelAcq, Href: fmt.Sprintf("%s/api/books/%d/download?format=epub", base, book.ID),
-				Type: "application/epub+zip", Title: "EPUB (конвертация)",
-			})
+			addLink(opdsRelAcq, fmt.Sprintf("%s/api/books/%d/download?source_id=%d&format=epub", base, book.ID, src.ID),
+				"application/epub+zip", "EPUB (конвертация)")
 		}
 	}
-	hasAudio := ext == "audio"
+	if len(links) == 0 {
+		// Backward compatibility for cards without live sources (pre-index or
+		// OPDS feeds that did not attach them): the single ext-based link.
+		ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(book.Ext), "."))
+		if ext == "audio" {
+			links = append(links, opdsLink{
+				Rel: opdsRelAcq, Href: fmt.Sprintf("%s/api/books/%d/playlist.m3u8", base, book.ID),
+				Type: "audio/x-mpegurl", Title: "Аудиокнига (плейлист)",
+			})
+		} else if ext != "" {
+			links = append(links, opdsLink{
+				Rel: opdsRelAcq, Href: fmt.Sprintf("%s/api/books/%d/download", base, book.ID),
+				Type: opdsMIME(ext), Title: strings.ToUpper(ext),
+			})
+			if ext == "fb2" {
+				links = append(links, opdsLink{
+					Rel: opdsRelAcq, Href: fmt.Sprintf("%s/api/books/%d/download?format=epub", base, book.ID),
+					Type: "application/epub+zip", Title: "EPUB (конвертация)",
+				})
+			}
+		}
+	}
+	entry.Links = append(entry.Links, links...)
+
+	hasAudio := strings.EqualFold(book.Ext, "audio")
 	for _, src := range book.Sources {
 		if isAudioBookExt(src.Ext) {
 			hasAudio = true
 			break
 		}
 	}
-	if hasAudio && ext != "audio" {
+	if hasAudio && len(links) > 0 && !seen["audio/x-mpegurl"] {
 		entry.Links = append(entry.Links, opdsLink{
 			Rel: opdsRelAcq, Href: fmt.Sprintf("%s/api/books/%d/playlist.m3u8", base, book.ID),
 			Type: "audio/x-mpegurl", Title: "Аудиоверсия",
@@ -420,6 +462,10 @@ func (s *Server) bookOPDSEntry(book db.Book, base string) opdsEntry {
 		if item, err := s.DB.GetShelfItemByBookID(book.ID); err == nil && item.HasCover {
 			entry.Links = append(entry.Links, opdsLink{
 				Rel: opdsRelImg, Href: fmt.Sprintf("%s/api/shelf/%d/cover", base, item.ID),
+				Type: "image/jpeg", Title: "Обложка",
+			})
+			entry.Links = append(entry.Links, opdsLink{
+				Rel: opdsRelThumb, Href: fmt.Sprintf("%s/api/shelf/%d/cover", base, item.ID),
 				Type: "image/jpeg", Title: "Обложка",
 			})
 		}
@@ -463,6 +509,8 @@ func opdsMIME(ext string) string {
 		return "application/pdf"
 	case "djvu":
 		return "image/vnd.djvu"
+	case "azw3":
+		return "application/vnd.amazon.ebook"
 	case "mobi":
 		return "application/x-mobipocket-ebook"
 	case "txt":

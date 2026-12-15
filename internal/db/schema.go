@@ -1,7 +1,7 @@
 package db
 
 // schemaVersion is the current catalog schema version.
-const schemaVersion = 2
+const schemaVersion = 8
 
 const schema = `
 PRAGMA journal_mode = WAL;
@@ -17,8 +17,11 @@ CREATE TABLE IF NOT EXISTS torrents (
     book_count  INTEGER NOT NULL DEFAULT 0,
     priority    INTEGER NOT NULL DEFAULT 1,
     added_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    indexed_at  DATETIME
+    indexed_at  DATETIME,
+    parent_id   INTEGER NULL REFERENCES torrents(id) ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_torrents_parent ON torrents(parent_id);
 
 -- One row per unique work. Source-specific data lives in book_sources.
 CREATE TABLE IF NOT EXISTS books (
@@ -43,7 +46,8 @@ CREATE TABLE IF NOT EXISTS book_sources (
     file_size   INTEGER NOT NULL DEFAULT 0,
     lib_id      TEXT    NOT NULL DEFAULT '',
     lib_rate    INTEGER NOT NULL DEFAULT 0,
-    date_added  TEXT    NOT NULL DEFAULT ''
+    date_added  TEXT    NOT NULL DEFAULT '',
+    edition_id  INTEGER REFERENCES editions(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS archives (
@@ -62,6 +66,21 @@ CREATE TABLE IF NOT EXISTS book_series (
     series_id   INTEGER NOT NULL REFERENCES series_dict(id) ON DELETE CASCADE,
     ser_no      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (book_id, series_id)
+);
+
+-- One edition = one work in one language / translator / publisher series.
+-- Sources are grouped under an edition; the work row above stays the stable
+-- cross-torrent identity.
+CREATE TABLE IF NOT EXISTS editions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    series_id   INTEGER REFERENCES series_dict(id) ON DELETE SET NULL,
+    ser_no      INTEGER NOT NULL DEFAULT 0,
+    lang        TEXT    NOT NULL DEFAULT '',
+    title       TEXT    NOT NULL DEFAULT '',
+    edition_key TEXT    NOT NULL UNIQUE,
+    legacy      INTEGER NOT NULL DEFAULT 0,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS genres_dict (
@@ -86,6 +105,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sources_unique
     ON book_sources(book_id, torrent_id, COALESCE(archive_id, 0), file_name, ext);
 CREATE INDEX IF NOT EXISTS idx_book_series_series ON book_series(series_id);
 CREATE INDEX IF NOT EXISTS idx_book_genres_genre ON book_genres(genre_id);
+CREATE INDEX IF NOT EXISTS idx_editions_book ON editions(book_id);
+CREATE INDEX IF NOT EXISTS idx_editions_series ON editions(series_id);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
     title,
@@ -130,14 +151,36 @@ CREATE TABLE IF NOT EXISTS my_shelf (
     book_id      INTEGER NOT NULL UNIQUE REFERENCES books(id) ON DELETE CASCADE,
     local_path   TEXT    NOT NULL,
     cover_data   BLOB,
+    cover_state  TEXT    NOT NULL DEFAULT 'unknown',
+    -- unknown | has | none; unknown is the starting state for shelf entries
+    -- that have not gone through an explicit cover extraction step yet.
     annotation   TEXT,
     publisher    TEXT NOT NULL DEFAULT '',
     city         TEXT NOT NULL DEFAULT '',
     pub_year     TEXT NOT NULL DEFAULT '',
     isbn         TEXT NOT NULL DEFAULT '',
     translators  TEXT NOT NULL DEFAULT '',
+    sort_order   INTEGER NOT NULL DEFAULT 0,
     added_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS shelf_collections (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT    NOT NULL,
+    kind        TEXT    NOT NULL DEFAULT 'static',
+    rules       TEXT    NOT NULL DEFAULT '{}',
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS shelf_collection_items (
+    collection_id INTEGER NOT NULL REFERENCES shelf_collections(id) ON DELETE CASCADE,
+    book_id       INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    position      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (collection_id, book_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_shelf_collection_items_collection
+    ON shelf_collection_items(collection_id, position);
 
 CREATE TABLE IF NOT EXISTS search_presets (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

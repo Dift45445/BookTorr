@@ -1,17 +1,24 @@
 import React, {useMemo, useRef, useState} from 'react';
 import {
+  Alert,
   Button,
   Card,
+  Checkbox,
+  ClipboardButton,
   Dialog,
   Label,
   Progress,
+  SegmentedRadioGroup,
   Select,
+  Spin,
   Text,
   TextInput,
 } from '@gravity-ui/uikit';
 import {
   ArrowRight,
   ArrowRotateRight,
+  ChevronDown,
+  ChevronRight,
   CloudArrowUpIn,
   Database,
   FileArrowDown,
@@ -22,8 +29,10 @@ import {
 } from '@gravity-ui/icons';
 import {errorMessage} from '../api';
 import {useApp} from '../app-context';
-import type {Torrent, TorrentStatus} from '../types';
-import {fmtBytes, fmtDate, torrentProgress, STATUS_LABELS} from '../utils';
+import {useIsMobile} from '../hooks';
+import {Col, Grid, Row} from '../page-constructor-grid';
+import type {Torrent, TorrentStatus, TorrentUpdatePreview} from '../types';
+import {fmtBytes, fmtDate, torrentProgress, STATUS_LABELS, plural} from '../utils';
 import {EmptyState, PageHead} from '../components/ui';
 
 const PRIORITIES = [0, 1, 2, 3, 5, 10];
@@ -36,6 +45,11 @@ const STATUS_THEME: Record<TorrentStatus, 'normal' | 'info' | 'success' | 'warni
   NEEDS_EXTERNAL_INPX: 'warning',
   ERROR: 'danger',
 };
+
+const ACTION_LABELS = {
+  attach: 'Прикрепить как дополнение',
+  replace: 'Заменить основную раздачу',
+} as const;
 
 export function TorrentsPage() {
   const app = useApp();
@@ -51,6 +65,8 @@ export function TorrentsPage() {
     clearCache,
     vacuum,
     browseTorrent,
+    previewTorrentUpdate,
+    applyTorrentUpdate,
     prefs,
     toast,
     isAndroid,
@@ -60,21 +76,31 @@ export function TorrentsPage() {
   const [uploading, setUploading] = useState(false);
   const [cacheBusy, setCacheBusy] = useState(false);
   const [vacuumBusy, setVacuumBusy] = useState(false);
+  const isMobile = useIsMobile();
   const [inpxHash, setInpxHash] = useState('');
   const [inpxFile, setInpxFile] = useState<File | null>(null);
   const [inpxBusy, setInpxBusy] = useState(false);
-  const [replaceHash, setReplaceHash] = useState('');
-  const [replaceMagnet, setReplaceMagnet] = useState('');
-  const [replaceFile, setReplaceFile] = useState<File | null>(null);
-  const [replaceBusy, setReplaceBusy] = useState(false);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [updateHash, setUpdateHash] = useState('');
+  const [updateName, setUpdateName] = useState('');
+  const [updateMagnet, setUpdateMagnet] = useState('');
+  const [updateFile, setUpdateFile] = useState<File | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateError, setUpdateError] = useState('');
+  const [preview, setPreview] = useState<TorrentUpdatePreview | null>(null);
+  const [action, setAction] = useState<'attach' | 'replace'>('attach');
+  const [deleteAbsorbed, setDeleteAbsorbed] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Torrent | null>(null);
+  const [deletePurge, setDeletePurge] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const torrentInput = useRef<HTMLInputElement>(null);
   const inpxInput = useRef<HTMLInputElement>(null);
-  const replaceInput = useRef<HTMLInputElement>(null);
+  const updateInput = useRef<HTMLInputElement>(null);
   const [dragActive, setDragActive] = useState(false);
   const [dropName, setDropName] = useState('');
 
-  const sorted = useMemo(() => {
-    const list = torrents.slice();
+  const roots = useMemo(() => {
+    const list = torrents.filter((t) => !t.parent_id);
     if (prefs.torrentsAlpha) {
       list.sort((a, b) =>
         String(a.name || '').localeCompare(String(b.name || ''), 'ru', {
@@ -85,6 +111,30 @@ export function TorrentsPage() {
     }
     return list;
   }, [prefs.torrentsAlpha, torrents]);
+
+  const toggleExpanded = (hash: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(hash)) next.delete(hash);
+      else next.add(hash);
+      return next;
+    });
+  };
+
+  const openInpxDialog = (hash: string) => {
+    setInpxHash(hash);
+    setInpxFile(null);
+    if (inpxInput.current) inpxInput.current.value = '';
+  };
+
+  const findTorrentInfo = (hash: string): Torrent | null => {
+    for (const item of torrents) {
+      if (item.info_hash === hash) return item;
+      const child = (item.children || []).find((entry) => entry.info_hash === hash);
+      if (child) return child;
+    }
+    return null;
+  };
 
   const submitMagnet = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -143,11 +193,95 @@ export function TorrentsPage() {
     void pickTorrent(file);
   };
 
-  const openReplace = (torrent: Torrent) => {
-    setReplaceHash(torrent.info_hash);
-    setReplaceMagnet('');
-    setReplaceFile(null);
-    if (replaceInput.current) replaceInput.current.value = '';
+  const closeUpdate = () => {
+    setUpdateHash('');
+    setUpdateName('');
+    setUpdateMagnet('');
+    setUpdateFile(null);
+    setPreview(null);
+    setUpdateError('');
+    setDeleteAbsorbed(false);
+    if (updateInput.current) updateInput.current.value = '';
+  };
+
+  const openUpdate = (torrent: Torrent) => {
+    setUpdateHash(torrent.info_hash);
+    setUpdateName(torrent.name || torrent.info_hash);
+    setUpdateMagnet('');
+    setUpdateFile(null);
+    setPreview(null);
+    setUpdateError('');
+    setAction('attach');
+    setDeleteAbsorbed(false);
+    if (updateInput.current) updateInput.current.value = '';
+  };
+
+  const runPreview = async () => {
+    if (!updateFile || updateMagnet.trim()) return;
+    setUpdateBusy(true);
+    setUpdateError('');
+    try {
+      const data = await previewTorrentUpdate(updateHash, updateFile);
+      setPreview(data);
+      if (data.recommendation === 'replace' || data.recommendation === 'attach') {
+        setAction(data.recommendation);
+      } else {
+        setAction('attach');
+      }
+    } catch (err) {
+      const message = errorMessage(err);
+      setUpdateError(message);
+      toast(message, 'danger', 6000);
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const applyUpdate = async () => {
+    if (!updateHash) return;
+    const magnet = updateMagnet.trim();
+    if (magnet) {
+      setUpdateBusy(true);
+      setUpdateError('');
+      try {
+        await app.replaceTorrent(updateHash, magnet, null);
+        closeUpdate();
+        await loadTorrents();
+      } catch (err) {
+        const message = errorMessage(err);
+        setUpdateError(message);
+        toast(message, 'danger', 6000);
+        void loadTorrents();
+      } finally {
+        setUpdateBusy(false);
+      }
+      return;
+    }
+    if (!updateFile) return;
+    setUpdateBusy(true);
+    setUpdateError('');
+    try {
+      const absorbed = preview?.absorbed_children || [];
+      const res = await applyTorrentUpdate(updateHash, updateFile, action, absorbed, deleteAbsorbed);
+      toast(
+        res.action === 'replace'
+          ? 'Раздача заменена' + (res.info_hash ? ': ' + String(res.info_hash).slice(0, 12) + '…' : '')
+          : 'Дополнение прикреплено' +
+              (res.info_hash ? ': ' + String(res.info_hash).slice(0, 12) + '…' : '') +
+              ' — индексация начнётся автоматически',
+        'success',
+        6000,
+      );
+      closeUpdate();
+      await loadTorrents();
+    } catch (err) {
+      const message = errorMessage(err);
+      setUpdateError(message);
+      toast(message, 'danger', 6000);
+      void loadTorrents();
+    } finally {
+      setUpdateBusy(false);
+    }
   };
 
   const applyInpx = async () => {
@@ -165,24 +299,37 @@ export function TorrentsPage() {
     }
   };
 
-  const applyReplace = async () => {
-    if (!replaceMagnet.trim() && !replaceFile) {
-      toast('Вставьте magnet или выберите .torrent', 'danger');
-      return;
-    }
-    setReplaceBusy(true);
+  const openDeleteRoot = (torrent: Torrent) => {
+    setDeleteTarget(torrent);
+    setDeletePurge(false);
+  };
+
+  const confirmDeleteRoot = async () => {
+    if (!deleteTarget) return;
+    const children = deleteTarget.children?.length || 0;
+    setDeleteBusy(true);
     try {
-      await app.replaceTorrent(replaceHash, replaceMagnet.trim(), replaceFile);
-      setReplaceHash('');
-      setReplaceMagnet('');
-      setReplaceFile(null);
-      if (replaceInput.current) replaceInput.current.value = '';
-    } catch (err) {
-      toast(errorMessage(err), 'danger', 6000);
-      void loadTorrents();
+      const res = await deleteTorrent(deleteTarget.info_hash, children, {
+        purge: deletePurge,
+        skipConfirm: true,
+      });
+      if (res.ok) {
+        setDeleteTarget(null);
+      }
     } finally {
-      setReplaceBusy(false);
+      setDeleteBusy(false);
     }
+  };
+
+  const deleteChild = async (child: Torrent) => {
+    const ok = await app.confirm({
+      title: 'Удалить дополнение?',
+      message: 'Дополнение «' + (child.name || child.info_hash) + '» будет удалено полностью. Книги на «Моей полке» останутся.',
+      confirmLabel: 'Удалить',
+      danger: true,
+    });
+    if (!ok) return;
+    await deleteTorrent(child.info_hash, 0);
   };
 
   return (
@@ -327,17 +474,25 @@ export function TorrentsPage() {
         </Button>
       </div>
 
-      {sorted.length ? (
+      {roots.length ? (
         <div className="bt-torrent-list">
-          {sorted.map((torrent) => {
+          {roots.map((torrent) => {
             const status = (torrent.status || 'PENDING') as TorrentStatus;
             const pct = torrentProgress(torrent);
+            const busy = status === 'PENDING' || status === 'GETTING_INFO' || status === 'INDEXING';
             const done = status === 'INDEXED' || status === 'NEEDS_EXTERNAL_INPX';
             const current = Number(torrent.priority) || 0;
             const priorities = PRIORITIES.includes(current)
               ? PRIORITIES
               : PRIORITIES.concat(current).sort((a, b) => a - b);
             const canAttach = status !== 'INDEXING' && status !== 'GETTING_INFO';
+            const children = torrent.children || [];
+            const childrenSize = children.reduce((sum, child) => sum + (Number(child.length) || 0), 0);
+            const childrenBooks = children.reduce((sum, child) => sum + (Number(child.book_count) || 0), 0);
+            const childrenAttention = children.filter(
+              (child) => (child.status || 'PENDING') !== 'INDEXED',
+            ).length;
+            const isOpen = !collapsed.has(torrent.info_hash);
             return (
               <Card type="container" view="outlined" className="bt-torrent-card" key={torrent.info_hash}>
                 <div className="bt-torrent-top">
@@ -349,6 +504,12 @@ export function TorrentsPage() {
                       <Text as="code" variant="code-1" color="secondary" className="bt-torrent-hash">
                         {torrent.info_hash}
                       </Text>
+                      <ClipboardButton
+                        text={torrent.info_hash}
+                        size="s"
+                        view="flat"
+                        className="bt-torrent-copy"
+                      />
                       {torrent.added_at ? (
                         <>
                           <span className="bt-torrent-meta-sep" aria-hidden="true">
@@ -362,7 +523,10 @@ export function TorrentsPage() {
                     </div>
                   </div>
                   <Label theme={STATUS_THEME[status] || 'normal'} size="m">
-                    {STATUS_LABELS[status] || status}
+                    <span className="bt-torrent-status">
+                      {busy ? <Spin size="xs" /> : null}
+                      {STATUS_LABELS[status] || status}
+                    </span>
                   </Label>
                 </div>
 
@@ -370,6 +534,7 @@ export function TorrentsPage() {
                   value={pct}
                   theme={done ? 'success' : 'default'}
                   size="s"
+                  loading={busy}
                   className="bt-torrent-progress"
                 />
 
@@ -391,6 +556,24 @@ export function TorrentsPage() {
                       сидируется
                     </Label>
                   ) : null}
+                  {children.length ? (
+                    <>
+                      <Label
+                        size="xs"
+                        theme={childrenAttention ? 'warning' : 'success'}
+                        className="bt-branch-count"
+                      >
+                        +{children.length}
+                      </Label>
+                      <span className="bt-branch-meta">
+                        дополнения: {fmtBytes(childrenSize)} · {childrenBooks}{' '}
+                        {plural(childrenBooks, 'книга', 'книги', 'книг')}
+                        {childrenAttention
+                          ? ' · требуют внимания: ' + childrenAttention
+                          : ' · все проиндексированы'}
+                      </span>
+                    </>
+                  ) : null}
                 </div>
 
                 {torrent.index_message && status !== 'INDEXED' ? (
@@ -403,19 +586,20 @@ export function TorrentsPage() {
                   <label className="bt-priority">
                     <Text color="secondary">Приоритет</Text>
                     <Select
+                      size={isMobile ? 'l' : 'm'}
                       value={[String(current)]}
                       onUpdate={(value) =>
                         void setTorrentPriority(torrent.info_hash, Number(value[0] || 0))
                       }
                       options={priorities.map((p) => ({value: String(p), content: String(p)}))}
-                      width={90}
+                      width={isMobile ? 112 : 90}
                       aria-label="Приоритет раздачи"
                     />
                   </label>
                   {status === 'INDEXED' && torrent.book_count ? (
                     <Button
                       view="action"
-                      size="s"
+                      size={isMobile ? 'l' : 's'}
                       onClick={() => void browseTorrent(torrent.info_hash)}
                     >
                       <Button.Icon>
@@ -427,12 +611,8 @@ export function TorrentsPage() {
                   {canAttach ? (
                     <Button
                       view="outlined"
-                      size="s"
-                      onClick={() => {
-                        setInpxHash(torrent.info_hash);
-                        setInpxFile(null);
-                        if (inpxInput.current) inpxInput.current.value = '';
-                      }}
+                      size={isMobile ? 'l' : 's'}
+                      onClick={() => openInpxDialog(torrent.info_hash)}
                     >
                       <Button.Icon>
                         <FileArrowDown />
@@ -442,22 +622,168 @@ export function TorrentsPage() {
                   ) : null}
                   <Button
                     view="outlined"
-                    size="s"
-                    onClick={() => openReplace(torrent)}
+                    size={isMobile ? 'l' : 's'}
+                    onClick={() => openUpdate(torrent)}
                   >
                     Обновить раздачу
                   </Button>
                   <Button
                     view="outlined-danger"
-                    size="s"
-                    onClick={() => void deleteTorrent(torrent.info_hash)}
+                    size={isMobile ? 'l' : 's'}
+                    onClick={() => openDeleteRoot(torrent)}
                   >
                     <Button.Icon>
                       <TrashBin />
                     </Button.Icon>
                     Удалить
                   </Button>
+                  {children.length ? (
+                    <Button
+                      view="flat"
+                      size={isMobile ? 'l' : 's'}
+                      className="bt-branch-toggle"
+                      onClick={() => toggleExpanded(torrent.info_hash)}
+                      aria-expanded={isOpen}
+                    >
+                      <Button.Icon>
+                        {isOpen ? <ChevronDown /> : <ChevronRight />}
+                      </Button.Icon>
+                      {isOpen ? 'Скрыть дополнения' : 'Показать дополнения'}
+                    </Button>
+                  ) : null}
                 </div>
+
+                {children.length && isOpen ? (
+                  <div className="bt-branch-list" role="list" aria-label="Дополнения раздачи">
+                    {children.map((child) => {
+                      const childStatus = (child.status || 'PENDING') as TorrentStatus;
+                      const childBusy =
+                        childStatus === 'PENDING' ||
+                        childStatus === 'GETTING_INFO' ||
+                        childStatus === 'INDEXING';
+                      const childCanAttach =
+                        childStatus !== 'INDEXING' && childStatus !== 'GETTING_INFO';
+                      const childProgress = Math.round(
+                        Math.max(0, Math.min(1, Number(child.index_progress) || 0)) * 100,
+                      );
+                      const childBooks = Number(child.book_count) || 0;
+                      return (
+                        <Card
+                          type="container"
+                          view="outlined"
+                          className="bt-branch-card"
+                          key={child.info_hash}
+                          role="listitem"
+                        >
+                          <div className="bt-branch-head">
+                            <div className="bt-branch-title-wrap">
+                              <Text as="span" variant="body-2" className="bt-branch-name">
+                                {child.name || child.info_hash}
+                              </Text>
+                              <div className="bt-branch-hashline">
+                                <Text
+                                  as="code"
+                                  variant="code-1"
+                                  color="secondary"
+                                  className="bt-branch-hash"
+                                >
+                                  {child.info_hash}
+                                </Text>
+                                <ClipboardButton
+                                  text={child.info_hash}
+                                  size={isMobile ? 'l' : 's'}
+                                  view="flat"
+                                  className="bt-torrent-copy"
+                                />
+                              </div>
+                            </div>
+                            <Label theme={STATUS_THEME[childStatus] || 'normal'} size="s">
+                              <span className="bt-torrent-status">
+                                {childBusy ? <Spin size="xs" /> : null}
+                                {STATUS_LABELS[childStatus] || childStatus}
+                              </span>
+                            </Label>
+                          </div>
+                          <div className="bt-branch-stats">
+                            <Label size="xs" theme="normal">
+                              {fmtBytes(child.length || 0)}
+                            </Label>
+                            <Label size="xs" theme="normal">
+                              {childBooks} {plural(childBooks, 'книга', 'книги', 'книг')}
+                            </Label>
+                            {child.added_at ? (
+                              <Text color="secondary" variant="caption-2">
+                                добавлен {fmtDate(child.added_at)}
+                              </Text>
+                            ) : null}
+                          </div>
+                          {childBusy ? (
+                            <Progress
+                              value={childProgress}
+                              size="s"
+                              theme="info"
+                              loading={childStatus === 'INDEXING'}
+                            />
+                          ) : null}
+                          {child.index_message && childStatus !== 'INDEXED' ? (
+                            <Text
+                              as="p"
+                              color={childStatus === 'ERROR' ? 'danger' : 'secondary'}
+                              className="bt-branch-message"
+                            >
+                              {child.index_message}
+                            </Text>
+                          ) : null}
+                          {childStatus === 'NEEDS_EXTERNAL_INPX' ? (
+                            <Alert
+                              theme="warning"
+                              view="outlined"
+                              title="Нужен .inpx индекс"
+                              message="Архивный торрент-дополнение не содержит встроенного индекса. Прикрепите .inpx, чтобы книги попали в каталог."
+                            />
+                          ) : null}
+                          <div className="bt-branch-actions">
+                            {childStatus === 'INDEXED' && childBooks > 0 ? (
+                              <Button
+                                view="action"
+                                size={isMobile ? 'l' : 's'}
+                                onClick={() => void browseTorrent(child.info_hash)}
+                              >
+                                <Button.Icon>
+                                  <ArrowRight />
+                                </Button.Icon>
+                                В каталог
+                              </Button>
+                            ) : null}
+                            {childCanAttach ? (
+                              <Button
+                                view={childStatus === 'NEEDS_EXTERNAL_INPX' ? 'action' : 'outlined'}
+                                size={isMobile ? 'l' : 's'}
+                                onClick={() => openInpxDialog(child.info_hash)}
+                              >
+                                <Button.Icon>
+                                  <FileArrowDown />
+                                </Button.Icon>
+                                {childStatus === 'INDEXED' ? 'Заменить .inpx' : 'Прикрепить .inpx'}
+                              </Button>
+                            ) : null}
+                            <Button
+                              view="outlined-danger"
+                              size={isMobile ? 'l' : 's'}
+                              className="bt-branch-delete"
+                              onClick={() => void deleteChild(child)}
+                            >
+                              <Button.Icon>
+                                <TrashBin />
+                              </Button.Icon>
+                              Удалить
+                            </Button>
+                          </div>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </Card>
             );
           })}
@@ -468,16 +794,69 @@ export function TorrentsPage() {
         </EmptyState>
       )}
 
-      <Dialog open={Boolean(inpxHash)} onOpenChange={(open) => !open && setInpxHash('')} maxWidth="s">
-        <Dialog.Header caption="Прикрепить .inpx индекс" />
-        <Dialog.Body>
-          <div className="bt-dialog-body">
-            <Text color="secondary">
-              Для архивных раздач без встроенного индекса. Файл свяжется с раздачей по info hash.
-            </Text>
-            <Text as="code" variant="code-1" color="secondary">
-              {inpxHash}
-            </Text>
+      <Dialog
+        open={Boolean(inpxHash)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setInpxHash('');
+            setInpxFile(null);
+          }
+        }}
+        maxWidth="l"
+        className="bt-collection-dialog bt-update-dialog"
+        modalClassName="bt-collection-dialog-modal"
+        hasCloseButton
+      >
+        <Dialog.Header
+          insertBefore={
+            <div className="bt-livelib-header-icon" aria-hidden="true">
+              <FileArrowDown width={20} height={20} />
+            </div>
+          }
+          caption={
+            <div className="bt-collection-dialog-caption">
+              <Text as="h2" variant="subheader-2">
+                {findTorrentInfo(inpxHash)?.status === 'INDEXED'
+                  ? 'Заменить .inpx индекс'
+                  : 'Прикрепить .inpx индекс'}
+              </Text>
+              <Text as="p" color="secondary" className="bt-collection-dialog-subtitle">
+                {findTorrentInfo(inpxHash)?.name || inpxHash}
+              </Text>
+            </div>
+          }
+        />
+        <Dialog.Body className="bt-collection-dialog-body bt-update-body">
+          <Alert
+            theme="info"
+            view="outlined"
+            title="Для архивных раздач"
+            message="Файл .inpx свяжется с раздачей по info hash и проиндексирует архивы. Для торрентов с обычными FB2/EPUB файлами индекс не нужен."
+          />
+          <Card view="outlined" className="bt-update-current">
+            <div className="bt-update-current-head">
+              <Text variant="body-2">{findTorrentInfo(inpxHash)?.name || 'Раздача'}</Text>
+              <Label theme="normal" size="s">
+                .inpx
+              </Label>
+            </div>
+            <div className="bt-update-hashline">
+              <Text as="code" variant="code-1" color="secondary" className="bt-update-hash">
+                {inpxHash}
+              </Text>
+              <ClipboardButton text={inpxHash} size={isMobile ? 'l' : 's'} view="flat" />
+            </div>
+          </Card>
+          <Card view="outlined" className="bt-update-file">
+            <div className="bt-update-file-info">
+              <FileArrowUp width={22} height={22} />
+              <div className="bt-update-file-text">
+                <Text variant="body-2">{inpxFile ? inpxFile.name : 'Файл .inpx не выбран'}</Text>
+                <Text color="secondary" variant="caption-2">
+                  {inpxFile ? fmtBytes(inpxFile.size || 0) : 'Выберите индексный файл .inpx'}
+                </Text>
+              </div>
+            </div>
             <input
               ref={inpxInput}
               type="file"
@@ -485,89 +864,403 @@ export function TorrentsPage() {
               hidden
               onChange={(event) => setInpxFile(event.target.files?.[0] || null)}
             />
-            <div className="bt-file-row">
-              <Button view="outlined" onClick={() => inpxInput.current?.click()}>
-                <Button.Icon>
-                  <FileArrowUp />
-                </Button.Icon>
-                Выбрать .inpx
-              </Button>
-              <Text color="secondary">{inpxFile?.name || 'файл не выбран'}</Text>
-            </div>
-          </div>
+            <Button
+              view="outlined"
+              size={isMobile ? 'l' : 'm'}
+              onClick={() => inpxInput.current?.click()}
+            >
+              <Button.Icon>
+                <FileArrowUp />
+              </Button.Icon>
+              {inpxFile ? 'Выбрать другой' : 'Выбрать .inpx'}
+            </Button>
+          </Card>
         </Dialog.Body>
         <Dialog.Footer
-          onClickButtonCancel={() => setInpxHash('')}
-          onClickButtonApply={() => void applyInpx()}
-          textButtonCancel="Отмена"
-          textButtonApply="Индексировать"
-          loading={inpxBusy}
-          propsButtonApply={{disabled: !inpxFile}}
+          renderButtons={() => (
+            <div className="bt-update-footer">
+              <div className="bt-update-footer-actions">
+                <Button
+                  view="outlined"
+                  size={isMobile ? 'l' : 'm'}
+                  onClick={() => {
+                    setInpxHash('');
+                    setInpxFile(null);
+                  }}
+                >
+                  Отмена
+                </Button>
+                <Button
+                  view="action"
+                  size={isMobile ? 'l' : 'm'}
+                  loading={inpxBusy}
+                  disabled={!inpxFile || inpxBusy}
+                  onClick={() => void applyInpx()}
+                >
+                  Индексировать
+                </Button>
+              </div>
+            </div>
+          )}
         />
       </Dialog>
 
       <Dialog
-        open={Boolean(replaceHash)}
-        onOpenChange={(open) => !open && setReplaceHash('')}
-        maxWidth="m"
+        open={Boolean(updateHash)}
+        onOpenChange={(open) => {
+          if (!open) closeUpdate();
+        }}
+        maxWidth="l"
+        className="bt-collection-dialog bt-update-dialog"
+        modalClassName="bt-collection-dialog-modal"
+        hasCloseButton
       >
-        <Dialog.Header caption="Обновить раздачу" />
-        <Dialog.Body>
-          <div className="bt-dialog-body">
-            <Text color="secondary">
-              Текущая раздача:{' '}
-              <Text as="span" color="primary">
-                {torrents.find((t) => t.info_hash === replaceHash)?.name || replaceHash}
+        <Dialog.Header
+          insertBefore={
+            <div className="bt-livelib-header-icon" aria-hidden="true">
+              <ArrowRotateRight width={20} height={20} />
+            </div>
+          }
+          caption={
+            <div className="bt-collection-dialog-caption">
+              <Text as="h2" variant="subheader-2">
+                Обновить раздачу
               </Text>
+              <Text as="p" color="secondary" className="bt-collection-dialog-subtitle">
+                {updateName || updateHash}
+              </Text>
+            </div>
+          }
+        />
+        <Dialog.Body className="bt-collection-dialog-body bt-update-body">
+          <Card view="outlined" className="bt-update-current">
+            <div className="bt-update-current-head">
+              <Text variant="subheader-2" className="bt-update-current-name">
+                {updateName && updateName !== updateHash ? updateName : 'Текущая раздача'}
+              </Text>
+              <Label theme="info" size="s">
+                Основная раздача
+              </Label>
+            </div>
+            <div className="bt-update-hashline">
+              <Text as="code" variant="code-1" color="secondary" className="bt-update-hash">
+                {updateHash}
+              </Text>
+              <ClipboardButton text={updateHash} size={isMobile ? 'l' : 's'} view="flat" />
+            </div>
+            <Text color="secondary" variant="caption-2">
+              Выберите новый .torrent или вставьте magnet. Сервер сравнит файлы и покажет, что
+              изменится. Замена по magnet выполняется сразу, без предпросмотра.
             </Text>
-            <Text as="code" variant="code-1" color="secondary">
-              {replaceHash}
-            </Text>
-            <Text color="secondary">
-              Новая версия сначала добавится и проиндексируется. Старая удалится только после
-              успешной индексации; книги на полке сохранятся.
-            </Text>
+          </Card>
+
+          {updateError ? (
+            <Alert
+              theme="danger"
+              view="outlined"
+              title="Не удалось выполнить операцию"
+              message={updateError}
+            />
+          ) : null}
+
+          <div className="bt-update-form">
             <TextInput
-              value={replaceMagnet}
+              size={isMobile ? 'l' : 'm'}
+              value={updateMagnet}
               onUpdate={(value) => {
-                setReplaceMagnet(value);
+                setUpdateMagnet(value);
+                setUpdateError('');
                 if (value.trim()) {
-                  setReplaceFile(null);
-                  if (replaceInput.current) replaceInput.current.value = '';
+                  setUpdateFile(null);
+                  setPreview(null);
+                  if (updateInput.current) updateInput.current.value = '';
                 }
               }}
+              label="Magnet-ссылка"
               placeholder="magnet:?xt=urn:btih:…"
               aria-label="Magnet-ссылка новой версии"
+              hasClear
             />
-            <input
-              ref={replaceInput}
-              type="file"
-              accept=".torrent,application/x-bittorrent"
-              hidden
-              onChange={(event) => {
-                const file = event.target.files?.[0] || null;
-                setReplaceFile(file);
-                if (file) setReplaceMagnet('');
-              }}
-            />
-            <div className="bt-file-row">
-              <Button view="outlined" onClick={() => replaceInput.current?.click()}>
+            <div className="bt-update-or">
+              <Text color="secondary" variant="caption-2">
+                или файл .torrent
+              </Text>
+            </div>
+            <Card view="outlined" className="bt-update-file">
+              <div className="bt-update-file-info">
+                <FileArrowUp width={22} height={22} />
+                <div className="bt-update-file-text">
+                  <Text variant="body-2">
+                    {updateFile ? updateFile.name : 'Новый .torrent не выбран'}
+                  </Text>
+                  <Text color="secondary" variant="caption-2">
+                    {updateFile
+                      ? fmtBytes(updateFile.size || 0)
+                      : 'Можно прикрепить как дополнение или заменить основную раздачу'}
+                  </Text>
+                </div>
+              </div>
+              <input
+                ref={updateInput}
+                type="file"
+                accept=".torrent,application/x-bittorrent"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0] || null;
+                  setUpdateFile(file);
+                  setUpdateMagnet('');
+                  setPreview(null);
+                  setUpdateError('');
+                }}
+              />
+              <Button
+                view="outlined"
+                size={isMobile ? 'l' : 'm'}
+                onClick={() => updateInput.current?.click()}
+              >
                 <Button.Icon>
                   <FileArrowUp />
                 </Button.Icon>
-                Выбрать .torrent
+                {updateFile ? 'Выбрать другой' : 'Выбрать .torrent'}
               </Button>
-              <Text color="secondary">{replaceFile?.name || 'файл не выбран'}</Text>
+            </Card>
+            <Button
+              view="outlined"
+              size={isMobile ? 'l' : 'm'}
+              className="bt-update-preview"
+              loading={updateBusy && !preview && !updateMagnet.trim()}
+              disabled={!updateFile || Boolean(updateMagnet.trim()) || updateBusy}
+              onClick={() => void runPreview()}
+            >
+              <Button.Icon>
+                <ArrowRotateRight />
+              </Button.Icon>
+              Сравнить и показать изменения
+            </Button>
+          </div>
+
+          {preview ? (
+            <div className="bt-update-preview-block">
+              <Alert
+                theme={
+                  preview.recommendation === 'replace'
+                    ? 'success'
+                    : preview.recommendation === 'attach'
+                      ? 'info'
+                      : 'warning'
+                }
+                title={
+                  preview.recommendation === 'replace'
+                    ? 'Рекомендуется заменить основную раздачу'
+                    : preview.recommendation === 'attach'
+                      ? 'Рекомендуется прикрепить как дополнение'
+                      : 'Неоднозначно — выберите действие сами'
+                }
+                message={
+                  'Совпадение со старой базой: ' +
+                  (preview.old_coverage || 0).toFixed(1) +
+                  '%; новые файлы: ' +
+                  (preview.new_coverage || 0).toFixed(1) +
+                  '%. Добавляется ' +
+                  fmtBytes(preview.added_bytes || 0) +
+                  ' в ' +
+                  (preview.added_files || []).length +
+                  ' ' +
+                  plural((preview.added_files || []).length, 'файле', 'файлах', 'файлах') +
+                  '.' +
+                  (preview.absorbed_children && preview.absorbed_children.length
+                    ? ' Поглощаются дополнения: ' + preview.absorbed_children.length + '.'
+                    : '')
+                }
+              />
+              <Grid containerClass="bt-update-grid">
+                <Row>
+                  <Col sizes={{all: 6, md: 3}}>
+                    <Card view="outlined" size="m" className="bt-livelib-stat">
+                      <Text color="secondary" variant="caption-1">
+                        Совпадение со старой базой
+                      </Text>
+                      <Text variant="subheader-2">{(preview.old_coverage || 0).toFixed(1)}%</Text>
+                    </Card>
+                  </Col>
+                  <Col sizes={{all: 6, md: 3}}>
+                    <Card view="outlined" size="m" className="bt-livelib-stat">
+                      <Text color="secondary" variant="caption-1">
+                        Новые файлы
+                      </Text>
+                      <Text variant="subheader-2">{(preview.new_coverage || 0).toFixed(1)}%</Text>
+                    </Card>
+                  </Col>
+                  <Col sizes={{all: 6, md: 3}}>
+                    <Card view="outlined" size="m" className="bt-livelib-stat">
+                      <Text color="secondary" variant="caption-1">
+                        Добавится
+                      </Text>
+                      <Text variant="subheader-2">{fmtBytes(preview.added_bytes || 0)}</Text>
+                    </Card>
+                  </Col>
+                  <Col sizes={{all: 6, md: 3}}>
+                    <Card view="outlined" size="m" className="bt-livelib-stat">
+                      <Text color="secondary" variant="caption-1">
+                        Новых файлов
+                      </Text>
+                      <Text variant="subheader-2">{(preview.added_files || []).length}</Text>
+                    </Card>
+                  </Col>
+                </Row>
+              </Grid>
+              <div className="bt-update-action-block">
+                <Text color="secondary" variant="caption-2">
+                  Что сделать с новой раздачей
+                </Text>
+                <SegmentedRadioGroup
+                  value={action}
+                  onUpdate={(value) => setAction(value as 'attach' | 'replace')}
+                  options={[
+                    {value: 'attach', content: ACTION_LABELS.attach},
+                    {value: 'replace', content: ACTION_LABELS.replace},
+                  ]}
+                  className="bt-update-action-group"
+                />
+                <Alert
+                  theme={action === 'attach' ? 'info' : 'warning'}
+                  view="outlined"
+                  title={
+                    action === 'attach'
+                      ? 'Новый торрент станет дополнением'
+                      : 'Новая раздача заменит основную'
+                  }
+                  message={
+                    action === 'attach'
+                      ? 'Его файлы и книги войдут в общий каталог под основной раздачей. Если это архивный торрент без встроенного .inpx, после прикрепления появится статус «Нужен .inpx» — индекс можно будет прикрепить в списке дополнений.'
+                      : 'Основная раздача будет заменена новой. Не поглощённые дополнения останутся привязанными к новой раздаче.'
+                  }
+                />
+              </div>
+              {preview.absorbed_children && preview.absorbed_children.length ? (
+                <Card view="outlined" className="bt-update-absorbed">
+                  <Text variant="subheader-2">
+                    Поглощаются дополнения: {preview.absorbed_children.length}
+                  </Text>
+                  <div className="bt-update-absorbed-list">
+                    {preview.absorbed_children.map((hash) => {
+                      const child = findTorrentInfo(hash);
+                      return (
+                        <div key={hash} className="bt-update-absorbed-row">
+                          <Text variant="body-1">{child?.name || 'Дополнение'}</Text>
+                          <Text as="code" variant="code-1" color="secondary">
+                            {hash}
+                          </Text>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <Checkbox
+                    size={isMobile ? 'l' : 'm'}
+                    checked={deleteAbsorbed}
+                    onUpdate={setDeleteAbsorbed}
+                    content="Удалить поглощённые дополнения вместе со старой раздачей"
+                  />
+                </Card>
+              ) : null}
             </div>
+          ) : null}
+        </Dialog.Body>
+        <Dialog.Footer
+          renderButtons={() => (
+            <div className="bt-update-footer">
+              <Text color="secondary" variant="caption-2" className="bt-update-footer-hint">
+                {updateMagnet.trim()
+                  ? 'Замена по magnet выполнится сразу'
+                  : preview
+                    ? action === 'attach'
+                      ? 'Будет создано дополнение к основной раздаче'
+                      : 'Основная раздача будет заменена'
+                    : 'Сначала выберите файл и нажмите «Сравнить»'}
+              </Text>
+              <div className="bt-update-footer-actions">
+                <Button
+                  view="outlined"
+                  size={isMobile ? 'l' : 'm'}
+                  onClick={closeUpdate}
+                  disabled={updateBusy}
+                >
+                  Отмена
+                </Button>
+                <Button
+                  view="action"
+                  size={isMobile ? 'l' : 'm'}
+                  loading={updateBusy && Boolean(updateMagnet.trim() || preview)}
+                  disabled={updateBusy || !(updateMagnet.trim() || (updateFile && preview))}
+                  onClick={() => void applyUpdate()}
+                >
+                  {updateMagnet.trim()
+                    ? 'Заменить magnet'
+                    : action === 'attach' && preview
+                      ? 'Прикрепить дополнение'
+                      : preview
+                        ? 'Заменить раздачу'
+                        : 'Применить'}
+                </Button>
+              </div>
+            </div>
+          )}
+        />
+      </Dialog>
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeleteTarget(null);
+            setDeletePurge(false);
+          }
+        }}
+        maxWidth="m"
+      >
+        <Dialog.Header caption="Удалить раздачу?" />
+        <Dialog.Body>
+          <div className="bt-dialog-body">
+            <Text color="secondary">
+              Раздача:{' '}
+              <Text as="span" color="primary">
+                {deleteTarget?.name || deleteTarget?.info_hash || ''}
+              </Text>
+            </Text>
+            {deleteTarget?.children?.length ? (
+              <Alert
+                theme="warning"
+                title={'Вместе с раздачей будут удалены дополнения: ' + deleteTarget.children.length}
+                message="Дополнения — это отдельные .torrent-ветки, привязанные к этой раздаче."
+              />
+            ) : null}
+            <Checkbox
+              checked={deletePurge}
+              onUpdate={setDeletePurge}
+              content="Очистить каталог и кэш этой раздачи и сжать базу данных"
+            />
+            {deletePurge ? (
+              <Alert
+                theme="warning"
+                title="Очистка каталога и базы"
+                message="Книги этой раздачи будут удалены из каталога, кэш очищен, база сжата (VACUUM). Скачанные книги на «Моей полке» и их файлы сохранятся."
+              />
+            ) : (
+              <Text color="secondary">
+                Книги и данные «Моей полки» останутся. База данных не будет сжиматься.
+              </Text>
+            )}
           </div>
         </Dialog.Body>
         <Dialog.Footer
-          onClickButtonCancel={() => setReplaceHash('')}
-          onClickButtonApply={() => void applyReplace()}
+          onClickButtonCancel={() => {
+            setDeleteTarget(null);
+            setDeletePurge(false);
+          }}
+          onClickButtonApply={() => void confirmDeleteRoot()}
           textButtonCancel="Отмена"
-          textButtonApply="Обновить"
-          loading={replaceBusy}
-          propsButtonApply={{disabled: !replaceMagnet.trim() && !replaceFile}}
+          textButtonApply="Удалить"
+          loading={deleteBusy}
         />
       </Dialog>
     </div>

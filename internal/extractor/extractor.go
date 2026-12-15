@@ -45,38 +45,85 @@ func (s *Service) Fetch(ctx context.Context, bookID int64) (*db.ShelfItem, error
 
 // FetchWithProgress is Fetch with a callback for source download progress.
 func (s *Service) FetchWithProgress(ctx context.Context, bookID int64, progress ProgressFunc) (*db.ShelfItem, error) {
-	if item, err := s.DB.GetShelfItemByBookID(bookID); err == nil {
-		if _, statErr := os.Stat(item.LocalPath); statErr == nil {
-			return item, nil
-		}
-		// Stale DB entry: the file was removed manually.
-		_ = s.DB.DeleteShelfItem(bookID)
-	}
+	return s.fetchWithProgress(ctx, bookID, 0, progress)
+}
 
+// FetchSourceWithProgress downloads the exact physical source the user picked
+// on the book card (format selector) instead of the card's default source.
+func (s *Service) FetchSourceWithProgress(ctx context.Context, bookID, sourceID int64, progress ProgressFunc) (*db.ShelfItem, error) {
+	return s.fetchWithProgress(ctx, bookID, sourceID, progress)
+}
+
+func (s *Service) fetchWithProgress(ctx context.Context, bookID, sourceID int64, progress ProgressFunc) (*db.ShelfItem, error) {
 	book, err := s.DB.GetBook(bookID)
 	if err != nil {
 		return nil, fmt.Errorf("book %d: %w", bookID, err)
 	}
 
-	dst := filepath.Join(s.BooksDir, ShelfFilename(book))
+	var src db.BookSource
+	if sourceID > 0 {
+		resolved, srcErr := s.DB.GetBookSource(sourceID)
+		if srcErr != nil {
+			return nil, fmt.Errorf("book %d source %d: %w", bookID, sourceID, srcErr)
+		}
+		if resolved.BookID != bookID {
+			return nil, fmt.Errorf("book %d: source %d belongs to book %d", bookID, sourceID, resolved.BookID)
+		}
+		src = *resolved
+	}
+
+	if sourceID == 0 {
+		if item, err := s.DB.GetShelfItemByBookID(bookID); err == nil {
+			if _, statErr := os.Stat(item.LocalPath); statErr == nil {
+				return item, nil
+			}
+			// Stale DB entry: the file was removed manually.
+			_ = s.DB.DeleteShelfItem(bookID)
+		}
+	}
+
+	ext := book.Ext
+	if sourceID > 0 {
+		ext = src.Ext
+	}
+	dst := filepath.Join(s.BooksDir, ShelfFilenameExt(book, ext))
 	var meta *Metadata
 
-	_, err = s.Mgr.WithBookArchive(ctx, book.ID, book.Ext, progress, func(r io.ReaderAt, size int64, src db.BookSource) error {
-		archiveName := src.ArchiveName
-		if archiveName == "" {
-			archiveName = src.FileName
-		}
-		var extractErr error
-		meta, extractErr = ExtractBookFromArchiveReader(r, size, archiveName, src.FileName, src.Ext, dst)
-		return extractErr
-	})
-	if errors.Is(err, torrent.ErrNotArchive) {
+	if sourceID > 0 && src.ArchiveName == "" {
 		var srcPath string
-		srcPath, _, err = s.Mgr.EnsureBookSourceWithProgress(ctx, book.ID, book.Ext, progress)
+		srcPath, err = s.Mgr.EnsureFileDownloaded(ctx, src.TorrentHash, src.FileName)
 		if err != nil {
 			return nil, fmt.Errorf("download book: %w", err)
 		}
 		meta, err = CopyBookFile(srcPath, dst)
+	} else if sourceID > 0 {
+		_, err = s.Mgr.WithBookSourceArchive(ctx, book.ID, sourceID, progress, func(r io.ReaderAt, size int64, src db.BookSource) error {
+			archiveName := src.ArchiveName
+			if archiveName == "" {
+				archiveName = src.FileName
+			}
+			var extractErr error
+			meta, extractErr = ExtractBookFromArchiveReader(r, size, archiveName, src.FileName, src.Ext, dst)
+			return extractErr
+		})
+	} else {
+		_, err = s.Mgr.WithBookArchive(ctx, book.ID, book.Ext, progress, func(r io.ReaderAt, size int64, src db.BookSource) error {
+			archiveName := src.ArchiveName
+			if archiveName == "" {
+				archiveName = src.FileName
+			}
+			var extractErr error
+			meta, extractErr = ExtractBookFromArchiveReader(r, size, archiveName, src.FileName, src.Ext, dst)
+			return extractErr
+		})
+		if errors.Is(err, torrent.ErrNotArchive) {
+			var srcPath string
+			srcPath, _, err = s.Mgr.EnsureBookSourceWithProgress(ctx, book.ID, book.Ext, progress)
+			if err != nil {
+				return nil, fmt.Errorf("download book: %w", err)
+			}
+			meta, err = CopyBookFile(srcPath, dst)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("extract book: %w", err)
@@ -97,6 +144,51 @@ func (s *Service) FetchWithProgress(ctx context.Context, bookID int64, progress 
 		}
 	}
 	return s.DB.GetShelfItemByBookID(book.ID)
+}
+
+// MaterializeSource makes one physical source available as a local file.
+// Direct torrent files are returned from the download cache; archive entries
+// are extracted into a stable cache file inside BooksDir and reused on later
+// requests. Keeping the file (instead of deleting it right after the handler
+// returns) matters for "open in system reader": the external application may
+// read the file asynchronously, after the HTTP handler is done.
+func (s *Service) MaterializeSource(ctx context.Context, bookID, sourceID int64) (string, db.BookSource, func(), error) {
+	src, err := s.DB.GetBookSource(sourceID)
+	if err != nil {
+		return "", db.BookSource{}, func() {}, err
+	}
+	if src.BookID != bookID {
+		return "", *src, func() {}, fmt.Errorf("book %d: source %d belongs to book %d", bookID, sourceID, src.BookID)
+	}
+	if s.Mgr == nil {
+		return "", *src, func() {}, errors.New("torrent manager is not configured")
+	}
+	ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(src.Ext), "."))
+	if src.ArchiveName == "" {
+		path, dlErr := s.Mgr.EnsureFileDownloaded(ctx, src.TorrentHash, src.FileName)
+		return path, *src, func() {}, dlErr
+	}
+	dir := s.BooksDir
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", *src, func() {}, err
+	}
+	dst := filepath.Join(dir, fmt.Sprintf("source_%d_%d.%s", bookID, sourceID, ext))
+	_, err = s.Mgr.WithBookSourceArchive(ctx, bookID, sourceID, nil, func(r io.ReaderAt, size int64, resolved db.BookSource) error {
+		archiveName := resolved.ArchiveName
+		if archiveName == "" {
+			archiveName = resolved.FileName
+		}
+		_, extractErr := ExtractBookFromArchiveReader(r, size, archiveName, resolved.FileName, resolved.Ext, dst)
+		return extractErr
+	})
+	if err != nil {
+		_ = os.Remove(dst)
+		return "", *src, func() {}, err
+	}
+	return dst, *src, func() {}, nil
 }
 
 // ExtractBookFromZip extracts a book entry from a ZIP archive and parses its
@@ -348,7 +440,13 @@ func ParseMetadata(filePath, ext string) (*Metadata, error) {
 
 // ShelfFilename builds a safe local file name for a shelf book.
 func ShelfFilename(book *db.Book) string {
-	ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(book.Ext), "."))
+	return ShelfFilenameExt(book, book.Ext)
+}
+
+// ShelfFilenameExt builds a safe local file name using the given extension,
+// so a source picked in the format selector keeps its real format.
+func ShelfFilenameExt(book *db.Book, ext string) string {
+	ext = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), "."))
 	if ext == "" {
 		ext = "bin"
 	}
@@ -396,6 +494,8 @@ func MIMEForExt(ext string) string {
 		return "application/pdf"
 	case "djvu":
 		return "image/vnd.djvu"
+	case "azw3":
+		return "application/vnd.amazon.ebook"
 	case "mobi":
 		return "application/x-mobipocket-ebook"
 	case "txt":
@@ -405,6 +505,16 @@ func MIMEForExt(ext string) string {
 	default:
 		return "application/octet-stream"
 	}
+}
+
+// IsDownloadOnlyExt reports formats that are download/open-in-external-app only:
+// no EPUB conversion and no chapter reading is offered for them.
+func IsDownloadOnlyExt(ext string) bool {
+	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
+	case "azw3", "mobi", "djvu":
+		return true
+	}
+	return false
 }
 
 // DownloadName builds a human-friendly file name for Content-Disposition.

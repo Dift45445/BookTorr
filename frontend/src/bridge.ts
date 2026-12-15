@@ -10,6 +10,7 @@ export interface NativePrefs {
   auto_start: boolean;
   wifi_only: boolean;
   stop_local_on_remote: boolean;
+  background_server: boolean;
   remote_mode?: boolean;
   remote_url?: string;
 }
@@ -20,20 +21,25 @@ export interface BookTorrBridge {
   getNativePrefs(): string;
   getStoredAuth(): string;
   setAutoStart(enabled: boolean): void;
+  setBackgroundServer(enabled: boolean): void;
   setWifiOnly(enabled: boolean): void;
   setStopLocalOnRemote(enabled: boolean): void;
   setLocalAuth(user: string, pass: string, enabled: boolean): void;
   setRemoteMode(remote: boolean, url: string, user: string, pass: string, token: string): void;
   stopLocalServer(): void;
   startLocalServer(): void;
+  restartLocalServer(): void;
   reconnect(): void;
   openBatterySettings(): void;
   openExternal(url: string): void;
+  getAppVersion(): string;
+  installUpdate(path: string): void;
   getInstalledAudioPlayers(): string;
   getInstalledBookReaders(): string;
-  openAudio(url: string, packageName: string): void;
+  openAudio(url: string, packageName: string, sourceID?: number): void;
   openBook(urlOrPath: string, mimeType: string, packageName: string): void;
   saveShelfBackup(json: string): string;
+  openShelfFolder(): string;
   toast(message: string): void;
 }
 
@@ -57,7 +63,12 @@ export function isAndroidApp(): boolean {
 }
 
 export function loadNativePrefs(): NativePrefs {
-  const result: NativePrefs = {auto_start: false, wifi_only: false, stop_local_on_remote: false};
+  const result: NativePrefs = {
+    auto_start: false,
+    wifi_only: false,
+    stop_local_on_remote: false,
+    background_server: false,
+  };
   const api = bridge();
   if (!api || typeof api.getNativePrefs !== 'function') return result;
   try {
@@ -66,6 +77,9 @@ export function loadNativePrefs(): NativePrefs {
     if (typeof data.wifi_only === 'boolean') result.wifi_only = data.wifi_only;
     if (typeof data.stop_local_on_remote === 'boolean') {
       result.stop_local_on_remote = data.stop_local_on_remote;
+    }
+    if (typeof data.background_server === 'boolean') {
+      result.background_server = data.background_server;
     }
     if (typeof data.remote_mode === 'boolean') result.remote_mode = data.remote_mode;
     if (typeof data.remote_url === 'string') result.remote_url = data.remote_url;

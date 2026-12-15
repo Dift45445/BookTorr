@@ -21,6 +21,7 @@ import (
 	at "github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
+	"golang.org/x/time/rate"
 
 	"booktorr/internal/db"
 	"booktorr/internal/events"
@@ -38,6 +39,8 @@ var (
 	ErrTorrentExists = errors.New("torrent already exists")
 	// ErrTorrentBusy means a torrent is currently fetching metadata or indexing.
 	ErrTorrentBusy = errors.New("torrent is busy")
+	// ErrCacheLimit means the configured hard cache cap cannot be satisfied.
+	ErrCacheLimit = errors.New("cache limit exceeded")
 )
 
 // IndexFailure reports a terminal indexing error for a replacement torrent.
@@ -63,11 +66,35 @@ type ReplaceResult struct {
 	Books     int    `json:"books"`
 }
 
+// TorrentFile is one file inside a .torrent, used by the preview heuristic.
+type TorrentFile struct {
+	Path string
+	Size int64
+}
+
+// PreviewResult summarises how a new .torrent matches an existing root.
+type PreviewResult struct {
+	OldCoverage      float64  `json:"old_coverage"`
+	NewCoverage      float64  `json:"new_coverage"`
+	AbsorbedChildren []string `json:"absorbed_children"`
+	Recommendation   string   `json:"recommendation"` // replace | attach | ambiguous
+	OldFiles         []TorrentFile
+	NewFiles         []TorrentFile
+	AddedFiles       []TorrentFile
+	AddedBytes       int64 `json:"added_bytes"`
+}
+
 // BookExtensions lists extensions indexed in "direct files" mode.
 var BookExtensions = map[string]bool{
-	"fb2": true, "epub": true, "pdf": true, "djvu": true, "mobi": true,
+	"fb2": true, "epub": true, "pdf": true, "djvu": true, "azw3": true, "mobi": true,
 	"txt": true, "rtf": true,
 	"mp3": true, "m4b": true, "m4a": true, "ogg": true, "opus": true, "flac": true,
+}
+
+// skipFileExtensions are never indexed as books, neither as direct files nor
+// inside archives (.html/.htm/.jpg/.png/.nfo carry no book content).
+var skipFileExtensions = map[string]bool{
+	"html": true, "htm": true, "jpg": true, "jpeg": true, "png": true, "nfo": true,
 }
 
 // AudioExtensions lists track formats grouped into one audiobook per folder.
@@ -102,6 +129,12 @@ type Config struct {
 	// FailoverTimeout is how long a source may make no progress before the
 	// manager switches to the next source of the same book.
 	FailoverTimeout time.Duration
+	// UploadLimitKB caps peer upload (seeding) in KiB/s. 0 means unlimited.
+	UploadLimitKB int
+	// AfterReattachHook, when set, runs after the old root's children have
+	// been reattached and before the old root is deleted. Tests use it to
+	// interleave auto-import with the replace window; production never sets it.
+	AfterReattachHook func(oldHash string)
 }
 
 // Manager owns the torrent client and the indexing pipeline.
@@ -122,6 +155,9 @@ type Manager struct {
 	cleanupCancel context.CancelFunc
 	stop          chan struct{}
 	wg            sync.WaitGroup
+	// cleanupWG tracks background catalog cleanups so the delete handler can
+	// wait for orphan rows to be removed before compacting the database.
+	cleanupWG sync.WaitGroup
 
 	// cacheLimit is the soft cap for real bytes allocated by torrent_cache.
 	cacheLimitMu sync.RWMutex
@@ -134,6 +170,14 @@ type Manager struct {
 	// networkPaused is set by the Android "Only Wi-Fi" mode. It stops data
 	// transfer without stopping the HTTP server or dropping metadata.
 	networkPaused bool
+
+	// activityMu protects the last observed transfer timestamp/sample used by
+	// the Android foreground service to hold wake locks only while work is
+	// actually happening.
+	activityMu         sync.Mutex
+	lastActivity       time.Time
+	lastActivityBytes  int64
+	hasActivitySample  bool
 }
 
 type managed struct {
@@ -172,6 +216,9 @@ func New(cfg Config, database *db.DB) (*Manager, error) {
 	// Partial seeding is a core BookTorr feature.
 	clientCfg.Seed = true
 	clientCfg.NoDefaultPortForwarding = !cfg.EnableUPnP
+	if cfg.UploadLimitKB > 0 {
+		clientCfg.UploadRateLimiter = uploadRateLimiter(cfg.UploadLimitKB)
+	}
 	if clientCfg.DefaultStorage == nil {
 		clientCfg.DefaultStorage = storage.NewFile(cfg.CacheDir)
 	}
@@ -209,8 +256,27 @@ func New(cfg Config, database *db.DB) (*Manager, error) {
 
 	// Finish cleanup that may have been interrupted by a previous shutdown.
 	m.wg.Add(1)
-	go m.cleanupCatalog("startup")
+	m.cleanupWG.Add(1)
+	go func() {
+		defer m.cleanupWG.Done()
+		m.cleanupCatalog("startup")
+	}()
 	return m, nil
+}
+
+func uploadRateLimiter(limitKB int) *rate.Limiter {
+	if limitKB <= 0 {
+		return nil
+	}
+	bytesPerSec := float64(limitKB) * 1024
+	burst := int(bytesPerSec)
+	if burst < 32*1024 {
+		burst = 32 * 1024
+	}
+	if burst > 1<<20 {
+		burst = 1 << 20
+	}
+	return rate.NewLimiter(rate.Limit(bytesPerSec), burst)
 }
 
 // Close shuts down the client and the background monitor.
@@ -326,7 +392,7 @@ func (m *Manager) addMagnet(uri, storageDir string) (string, error) {
 		return "", fmt.Errorf("torrent: add magnet: %w", err)
 	}
 	hash := t.InfoHash().HexString()
-	if storageDir != "" && !isNew {
+	if !isNew {
 		cleanup()
 		return "", fmt.Errorf("%w: %s", ErrTorrentExists, hash)
 	}
@@ -344,7 +410,7 @@ func (m *Manager) addMagnet(uri, storageDir string) (string, error) {
 	m.mu.Unlock()
 	m.applyNetworkState(mh)
 
-	if _, err := m.db.InsertTorrent(hash, uri); err != nil {
+	if _, err := m.db.InsertTorrent(hash, uri, 0); err != nil {
 		m.mu.Lock()
 		delete(m.torrents, hash)
 		m.mu.Unlock()
@@ -369,15 +435,31 @@ func (m *Manager) addMagnet(uri, storageDir string) (string, error) {
 // AddTorrentBytes adds a .torrent file. The file is persisted so that the
 // torrent can be restored after a restart.
 func (m *Manager) AddTorrentBytes(data []byte) (string, error) {
-	return m.addTorrentBytes(data, "")
+	return m.addTorrentBytes(data, "", 0)
 }
 
-func (m *Manager) addTorrentBytes(data []byte, storageDir string) (string, error) {
+// AddTorrentBytesParent adds a .torrent file as a child branch of the root
+// torrent with id parentID. The parent must be a root (parent_id IS NULL).
+func (m *Manager) AddTorrentBytesParent(data []byte, parentID int64) (string, error) {
+	return m.addTorrentBytes(data, "", parentID)
+}
+
+func (m *Manager) addTorrentBytes(data []byte, storageDir string, parentID int64) (string, error) {
 	mi, err := metainfo.Load(bytes.NewReader(data))
 	if err != nil {
 		return "", fmt.Errorf("torrent: load metainfo: %w", err)
 	}
 	hash := mi.HashInfoBytes().HexString()
+
+	if parentID != 0 {
+		parent, err := m.db.GetTorrentByID(parentID)
+		if err != nil {
+			return "", fmt.Errorf("torrent: parent lookup: %w", err)
+		}
+		if parent.ParentID != 0 {
+			return "", fmt.Errorf("torrent: parent %d is not a root", parentID)
+		}
+	}
 
 	var store storage.ClientImplCloser
 	if storageDir != "" {
@@ -411,7 +493,7 @@ func (m *Manager) addTorrentBytes(data []byte, storageDir string) (string, error
 		cleanup()
 		return "", fmt.Errorf("torrent: add spec: %w", err)
 	}
-	if storageDir != "" && !isNew {
+	if !isNew {
 		cleanup()
 		return "", fmt.Errorf("%w: %s", ErrTorrentExists, hash)
 	}
@@ -429,7 +511,7 @@ func (m *Manager) addTorrentBytes(data []byte, storageDir string) (string, error
 	m.mu.Unlock()
 	m.applyNetworkState(mh)
 
-	if _, err := m.db.InsertTorrent(hash, savedRel); err != nil {
+	if _, err := m.db.InsertTorrent(hash, savedRel, parentID); err != nil {
 		m.mu.Lock()
 		delete(m.torrents, hash)
 		m.mu.Unlock()
@@ -452,6 +534,162 @@ func (m *Manager) addTorrentBytes(data []byte, storageDir string) (string, error
 	return hash, nil
 }
 
+// ReplaceRoot replaces a root torrent with a new .torrent. Non-absorbed
+// children are reattached to the new root before the old root is deleted, so
+// the parent_id cascade cannot remove them. Absorbed children are deleted
+// through the full branch path.
+func (m *Manager) ReplaceRoot(oldHash string, torrentData []byte, absorbed []string) (ReplaceResult, error) {
+	oldHash = strings.ToLower(strings.TrimSpace(oldHash))
+	oldRow, err := m.db.GetTorrentByHash(oldHash)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ReplaceResult{}, fmt.Errorf("%w: %s", ErrTorrentNotFound, oldHash)
+		}
+		return ReplaceResult{}, err
+	}
+	if oldRow.ParentID != 0 {
+		return ReplaceResult{}, fmt.Errorf("torrent: %s is not a root", oldHash)
+	}
+	if torrentBusy(oldRow.Status) {
+		return ReplaceResult{}, fmt.Errorf("%w: %s", ErrTorrentBusy, oldHash)
+	}
+	if len(torrentData) == 0 {
+		return ReplaceResult{}, fmt.Errorf("torrent: replacement requires a .torrent file")
+	}
+
+	newHash, err := replacementHash("", torrentData)
+	if err != nil {
+		return ReplaceResult{}, err
+	}
+
+	if newHash == oldHash {
+		if err := m.beginReplace(oldHash); err != nil {
+			return ReplaceResult{}, err
+		}
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			defer m.endReplace(oldHash)
+			books := oldRow.BookCount
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+			defer cancel()
+			if err := m.reindex(ctx, oldHash); err != nil {
+				m.notify("replace", map[string]any{
+					"status": "failed", "old_info_hash": oldHash, "info_hash": oldHash, "error": err.Error(),
+				})
+				return
+			}
+			if row, err := m.db.GetTorrentByHash(oldHash); err == nil {
+				books = row.BookCount
+			}
+			m.notify("replace", map[string]any{
+				"status": "done", "old_info_hash": oldHash, "info_hash": oldHash, "reindexed": true, "books": books,
+			})
+		}()
+		return ReplaceResult{OldHash: oldHash, NewHash: oldHash, Reindexed: true, Books: oldRow.BookCount}, nil
+	}
+
+	if _, err := m.db.GetTorrentByHash(newHash); err == nil {
+		return ReplaceResult{}, fmt.Errorf("%w: %s", ErrTorrentExists, newHash)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return ReplaceResult{}, err
+	}
+
+	if err := m.beginReplace(oldHash); err != nil {
+		return ReplaceResult{}, err
+	}
+	storageDir := m.replacementStorageDir(newHash)
+	hash, err := m.addTorrentBytes(torrentData, storageDir, 0)
+	if err != nil {
+		m.endReplace(oldHash)
+		return ReplaceResult{}, err
+	}
+	if hash != newHash {
+		m.endReplace(oldHash)
+		_ = m.Delete(hash, true)
+		return ReplaceResult{}, fmt.Errorf("torrent: replacement hash mismatch: parsed %s, added %s", newHash, hash)
+	}
+
+	result := ReplaceResult{OldHash: oldHash, NewHash: newHash}
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		defer m.endReplace(oldHash)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+
+		if err := m.waitIndexed(ctx, hash); err != nil {
+			var failure *IndexFailure
+			if errors.As(err, &failure) {
+				_ = m.Delete(hash, true)
+			}
+			m.notify("replace", map[string]any{
+				"status": "failed", "old_info_hash": oldHash, "info_hash": hash, "error": err.Error(),
+			})
+			return
+		}
+
+		books := 0
+		newRootID := int64(0)
+		if row, err := m.db.GetTorrentByHash(hash); err == nil {
+			books = row.BookCount
+			newRootID = row.ID
+		}
+		if newRootID == 0 {
+			m.notify("replace", map[string]any{
+				"status": "failed", "old_info_hash": oldHash, "info_hash": hash, "books": books,
+				"error": "\u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u043e\u043b\u0443\u0447\u0438\u0442\u044c id \u043d\u043e\u0432\u043e\u0433\u043e \u043a\u043e\u0440\u043d\u044f",
+			})
+			return
+		}
+
+		absorbedSet := make(map[string]bool, len(absorbed))
+		for _, a := range absorbed {
+			absorbedSet[strings.ToLower(strings.TrimSpace(a))] = true
+		}
+		children, err := m.db.ListTorrentChildren(oldRow.ID)
+		if err != nil {
+			m.notify("replace", map[string]any{
+				"status": "failed", "old_info_hash": oldHash, "info_hash": hash, "books": books,
+				"error": "\u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u0440\u043e\u0447\u0438\u0442\u0430\u0442\u044c \u0434\u043e\u0447\u0435\u0440\u043d\u0438\u0435 \u0432\u0435\u0442\u043a\u0438: " + err.Error(),
+			})
+			return
+		}
+		for _, child := range children {
+			if absorbedSet[strings.ToLower(child.InfoHash)] {
+				if err := m.DeleteBranch(child.InfoHash, true); err != nil {
+					m.notify("replace", map[string]any{
+						"status": "failed", "old_info_hash": oldHash, "info_hash": hash, "books": books,
+						"error": "\u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0443\u0434\u0430\u043b\u0438\u0442\u044c \u043f\u043e\u0433\u043b\u043e\u0449\u0451\u043d\u043d\u0443\u044e \u0432\u0435\u0442\u043a\u0443 " + child.InfoHash + ": " + err.Error(),
+					})
+					return
+				}
+			}
+		}
+		if err := m.db.ReplaceRootReattach(oldRow.ID, newRootID, absorbed); err != nil {
+			m.notify("replace", map[string]any{
+				"status": "failed", "old_info_hash": oldHash, "info_hash": hash, "books": books,
+				"error": "\u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u0435\u0440\u0435\u043f\u0440\u0438\u0432\u044f\u0437\u0430\u0442\u044c \u0432\u0435\u0442\u043a\u0438 \u0438 \u0443\u0434\u0430\u043b\u0438\u0442\u044c \u0441\u0442\u0430\u0440\u044b\u0439 \u043a\u043e\u0440\u0435\u043d\u044c: " + err.Error(),
+			})
+			return
+		}
+		if hook := m.cfg.AfterReattachHook; hook != nil {
+			hook(oldHash)
+		}
+		if err := m.Delete(oldHash, true); err != nil {
+			m.notify("replace", map[string]any{
+				"status": "failed", "old_info_hash": oldHash, "info_hash": hash, "books": books,
+				"error": "new torrent is indexed, but the old torrent was not removed: " + err.Error(),
+			})
+			return
+		}
+		m.notify("replace", map[string]any{
+			"status": "done", "old_info_hash": oldHash, "info_hash": hash, "books": books,
+		})
+	}()
+	return result, nil
+}
+
 // Replace adds a new torrent, indexes it, and only then removes the old one.
 // The old torrent and its catalog stay untouched unless the new torrent
 // reaches INDEXED. A replacement with the same info hash reindexes in place.
@@ -466,6 +704,15 @@ func (m *Manager) Replace(oldHash, magnet string, torrentData []byte) (ReplaceRe
 	}
 	if torrentBusy(oldRow.Status) {
 		return ReplaceResult{}, fmt.Errorf("%w: %s", ErrTorrentBusy, oldHash)
+	}
+	if oldRow.ParentID == 0 {
+		count, err := m.db.CountTorrentChildren(oldRow.ID)
+		if err != nil {
+			return ReplaceResult{}, err
+		}
+		if count > 0 {
+			return ReplaceResult{}, fmt.Errorf("torrent: %s has %d branch(es); use the update-apply replace path", oldHash, count)
+		}
 	}
 
 	newHash, err := replacementHash(magnet, torrentData)
@@ -514,7 +761,7 @@ func (m *Manager) Replace(oldHash, magnet string, torrentData []byte) (ReplaceRe
 	if strings.TrimSpace(magnet) != "" {
 		hash, err = m.addMagnet(magnet, storageDir)
 	} else {
-		hash, err = m.addTorrentBytes(torrentData, storageDir)
+		hash, err = m.addTorrentBytes(torrentData, storageDir, 0)
 	}
 	if err != nil {
 		m.endReplace(oldHash)
@@ -552,7 +799,7 @@ func (m *Manager) Replace(oldHash, magnet string, torrentData []byte) (ReplaceRe
 		if err := m.Delete(oldHash, true); err != nil {
 			m.notify("replace", map[string]any{
 				"status": "failed", "old_info_hash": oldHash, "info_hash": hash, "books": books,
-				"error": "новый торрент проиндексирован, но старый не удалён: " + err.Error(),
+				"error": "\u043d\u043e\u0432\u044b\u0439 \u0442\u043e\u0440\u0440\u0435\u043d\u0442 \u043f\u0440\u043e\u0438\u043d\u0434\u0435\u043a\u0441\u0438\u0440\u043e\u0432\u0430\u043d, \u043d\u043e \u0441\u0442\u0430\u0440\u044b\u0439 \u043d\u0435 \u0443\u0434\u0430\u043b\u0451\u043d: " + err.Error(),
 			})
 			return
 		}
@@ -580,6 +827,16 @@ func (m *Manager) endReplace(hash string) {
 	m.mu.Lock()
 	delete(m.replacing, hash)
 	m.mu.Unlock()
+}
+
+// IsReplacing reports whether a replace operation currently owns hash. During
+// ReplaceRoot the old root's database row is already gone while its .torrent
+// file still exists, so auto-import must not resurrect it in that window.
+func (m *Manager) IsReplacing(hash string) bool {
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.replacing[hash]
 }
 
 func replacementHash(magnet string, torrentData []byte) (string, error) {
@@ -687,6 +944,9 @@ func (m *Manager) reindex(ctx context.Context, hash string) error {
 	var direct []*at.File
 	for _, f := range mh.t.Files() {
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(f.DisplayPath())), ".")
+		if skipFileExtensions[ext] {
+			continue
+		}
 		if BookExtensions[ext] || strings.HasSuffix(strings.ToLower(f.DisplayPath()), ".fb2.zip") {
 			direct = append(direct, f)
 		}
@@ -853,6 +1113,9 @@ func (m *Manager) discover(mh *managed) {
 	var direct []*at.File
 	for _, f := range files {
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(f.DisplayPath())), ".")
+		if skipFileExtensions[ext] {
+			continue
+		}
 		if BookExtensions[ext] || strings.HasSuffix(strings.ToLower(f.DisplayPath()), ".fb2.zip") {
 			direct = append(direct, f)
 		}
@@ -894,6 +1157,8 @@ func (m *Manager) indexFromTorrentINPXContext(ctx context.Context, mh *managed, 
 	}
 
 	path := m.localPathFor(mh, f)
+	m.acquireReader(path)
+	defer m.releaseReader(path)
 	fh, err := os.Open(path)
 	if err != nil {
 		m.setStatus(mh, db.StatusError, "cannot open downloaded .inpx: "+err.Error(), 0)
@@ -1120,10 +1385,9 @@ func (m *Manager) indexDirectFiles(mh *managed, files []*at.File) error {
 			// chapters become sources of the same book so the UI can offer
 			// both reading and listening.
 			preferred := preferredTextFile(texts, root)
-			title, author, preferredExt := parseBookPath(preferred.DisplayPath(), root)
+			title, author, _ := parseBookPath(preferred.DisplayPath(), root)
 			if title == "" {
 				title, author = parseAudioGroup(dir, root, audios)
-				preferredExt = "audio"
 			}
 			// Insert the preferred text source first: bookSelect derives the
 			// card's ext from the first source.
@@ -1134,7 +1398,7 @@ func (m *Manager) indexDirectFiles(mh *managed, files []*at.File) error {
 				}
 			}
 			texts = ordered
-			dedup := db.DedupHash(title, author, "", 0, "", preferredExt)
+			dedup := db.DedupHash(title, author, "", 0, "")
 			for _, f := range texts {
 				_, _, ext := parseBookPath(f.DisplayPath(), root)
 				batch = append(batch, db.BookInsert{
@@ -1159,7 +1423,7 @@ func (m *Manager) indexDirectFiles(mh *managed, files []*at.File) error {
 
 		if len(audios) > 0 {
 			title, author := parseAudioGroup(dir, root, audios)
-			dedup := db.DedupHash(title, author, "", 0, "", "audio")
+			dedup := db.DedupHash(title, author, "", 0, "")
 			for _, f := range audios {
 				display := f.DisplayPath()
 				ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(display)), ".")
@@ -1247,7 +1511,7 @@ func parseAudioGroup(dir, root string, tracks []*at.File) (title, author string)
 	}
 	title = stripReaderTag(title)
 	if title == "" {
-		title = "Аудиокнига"
+		title = "\u0410\u0443\u0434\u0438\u043e\u043a\u043d\u0438\u0433\u0430"
 	}
 	return title, author
 }
@@ -1266,7 +1530,7 @@ func stripReaderTag(s string) string {
 
 // preferredTextFile picks the main reading format for a hybrid folder.
 func preferredTextFile(files []*at.File, root string) *at.File {
-	priority := map[string]int{"fb2": 0, "epub": 1, "pdf": 2, "djvu": 3, "mobi": 4, "txt": 5}
+	priority := map[string]int{"fb2": 0, "epub": 1, "azw3": 2, "mobi": 3, "pdf": 4, "djvu": 5, "txt": 6}
 	best := files[0]
 	bestRank := 99
 	for _, f := range files {
@@ -1291,7 +1555,7 @@ func parseBookPath(display, root string) (title, author, ext string) {
 		ext = "fb2"
 		base = strings.TrimSuffix(base, filepath.Ext(base))
 	}
-	if !BookExtensions[ext] {
+	if !BookExtensions[ext] || skipFileExtensions[ext] {
 		return "", "", ""
 	}
 	base = strings.TrimSuffix(base, filepath.Ext(base))
@@ -1475,6 +1739,24 @@ func (m *Manager) PrefetchAudioTrack(ctx context.Context, hash, filePath string,
 	}
 }
 
+// TorrentFiles returns the file list of a managed torrent by info hash.
+func (m *Manager) TorrentFiles(hash string) ([]TorrentFile, error) {
+	m.mu.RLock()
+	mh := m.torrents[strings.ToLower(strings.TrimSpace(hash))]
+	m.mu.RUnlock()
+	if mh == nil {
+		return nil, fmt.Errorf("%w: %s", ErrTorrentNotFound, hash)
+	}
+	mh.mu.RLock()
+	t := mh.t
+	mh.mu.RUnlock()
+	var out []TorrentFile
+	for _, f := range t.Files() {
+		out = append(out, TorrentFile{Path: f.Path(), Size: f.Length()})
+	}
+	return out, nil
+}
+
 // ListBookSources returns every physical source of a book, enriched with live
 // torrent state. Cached sources are ordered first, then by torrent priority and
 // active peers.
@@ -1592,6 +1874,9 @@ func (m *Manager) downloadFileStall(ctx context.Context, mh *managed, f *at.File
 	if err := m.prepareSparsePart(mh, f); err != nil {
 		return err
 	}
+	key := m.localPathFor(mh, f)
+	m.acquireReader(key)
+	defer m.releaseReader(key)
 	f.Download()
 	if progress != nil {
 		progress(f.BytesCompleted(), f.Length())
@@ -1645,6 +1930,9 @@ func (m *Manager) downloadFile(ctx context.Context, mh *managed, f *at.File, pro
 	if err := m.prepareSparsePart(mh, f); err != nil {
 		return err
 	}
+	key := m.localPathFor(mh, f)
+	m.acquireReader(key)
+	defer m.releaseReader(key)
 	f.Download()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -1721,6 +2009,53 @@ func findFile(t *at.Torrent, path string) *at.File {
 	return nil
 }
 
+// FindFile is the exported wrapper around the unexported findFile used by the
+// api package (cover extraction) without exposing *managed internals.
+func FindFile(t *at.Torrent, path string) *at.File {
+	return findFile(t, path)
+}
+
+// ManagedTorrent returns the live *at.Torrent for a hash, or an error when the
+// torrent is not tracked. It is the api package's only way to reach file
+// metadata for cover candidates.
+func (m *Manager) ManagedTorrent(hash string) (*at.Torrent, error) {
+	mh, err := m.get(hash)
+	if err != nil {
+		return nil, err
+	}
+	return mh.t, nil
+}
+
+// FileComplete reports whether every piece of the named file is already present
+// locally, without downloading anything. It is the read-only half of the cover
+// lookup path: a complete sibling cover file is read straight off disk.
+func (m *Manager) FileComplete(hash, path string) (bool, error) {
+	mh, err := m.get(hash)
+	if err != nil {
+		return false, err
+	}
+	f := findFile(mh.t, path)
+	if f == nil {
+		return false, nil
+	}
+	return fileComplete(f), nil
+}
+
+// FileLocalPath returns the on-disk path of a torrent file by name without
+// downloading it. An empty path is returned when the file is not tracked;
+// callers must still check os.Stat before reading.
+func (m *Manager) FileLocalPath(hash, path string) (string, error) {
+	mh, err := m.get(hash)
+	if err != nil {
+		return "", err
+	}
+	f := findFile(mh.t, path)
+	if f == nil {
+		return "", nil
+	}
+	return m.localPathFor(mh, f), nil
+}
+
 func (m *Manager) localPath(f *at.File) string {
 	return filepath.Join(m.cfg.CacheDir, filepath.FromSlash(f.Path()))
 }
@@ -1782,11 +2117,78 @@ func (m *Manager) prepareSparsePart(mh *managed, f *at.File) error {
 	if f == nil || f.Length() <= 0 {
 		return nil
 	}
+	// A completed file has been promoted to its final name. Creating an empty
+	// sparse .part would shadow it: the storage layer prefers .part when it
+	// exists, all pieces are already complete, so reads would return zeros.
+	if fileComplete(f) && m.fileOnDisk(mh, f) {
+		return nil
+	}
 	path := m.localPathFor(mh, f) + ".part"
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return ensureSparseFile(path, f.Length())
+	return m.prepareCachePart(path, f.Length())
+}
+
+// prepareCachePart creates a sparse cache file and keeps the configured cache
+// limit hard: stale full-size placeholders are removed instead of being left
+// to fill the disk, and a file that cannot be kept sparse is dropped with a
+// clear error.
+func (m *Manager) prepareCachePart(path string, size int64) error {
+	if size <= 0 {
+		return nil
+	}
+	final := strings.TrimSuffix(path, ".part")
+	if info, err := os.Stat(final); err == nil && info.Size() == size {
+		return nil
+	}
+	if m.isCachePathActive(path) {
+		return nil
+	}
+	if _, err := os.Stat(path); err == nil {
+		actual, sizeErr := actualDiskSize(path)
+		if sizeErr == nil {
+			// A stale .part preallocated to the full archive size (not sparse)
+			// is useless for the hard cap: drop it and recreate it sparse.
+			// Do not touch a genuinely partial file: its allocated size is
+			// smaller than the logical length.
+			if actual >= size && actual > 64<<20 {
+				_ = os.Remove(path)
+			} else if limit := m.cacheLimitBytes(); limit > 0 && actual > limit {
+				_ = os.Remove(path)
+			}
+		}
+	}
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if info, statErr := os.Stat(final); statErr == nil && info.Size() == size {
+			return nil
+		}
+		err = ensureSparseFile(path, size)
+		if err == nil {
+			break
+		}
+		// The torrent client may be promoting .part to the final name at this
+		// exact moment. Retry briefly and use the final file if it appeared.
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err != nil {
+		return err
+	}
+	if actual, err := actualDiskSize(path); err == nil {
+		if limit := m.cacheLimitBytes(); limit > 0 && actual > limit {
+			_ = os.Remove(path)
+			return fmt.Errorf("%w: %s needs %d bytes, limit %d", ErrCacheLimit, filepath.Base(path), actual, limit)
+		}
+	}
+	return nil
+}
+
+// cacheLimitBytes returns the current soft/hard cache cap under the lock.
+func (m *Manager) cacheLimitBytes() int64 {
+	m.cacheLimitMu.RLock()
+	defer m.cacheLimitMu.RUnlock()
+	return m.cacheLimit
 }
 
 // acquireReader marks a cache file as in use so eviction skips it.
@@ -1843,10 +2245,51 @@ func (m *Manager) CacheSizeOnDisk() int64 {
 	return total
 }
 
-// ClearCache evicts every inactive torrent cache file and reports how many
-// bytes were freed.
-func (m *Manager) ClearCache() int64 {
-	return m.evictCache(-1)
+// cacheLogicalSize reports the sum of file lengths in torrent_cache: how much
+// torrent data the cache represents. It can be much larger than the space the
+// same files occupy on disk because .part files are pre-created sparse.
+func (m *Manager) cacheLogicalSize() int64 {
+	var total int64
+	filepath.WalkDir(m.cfg.CacheDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		if info, statErr := d.Info(); statErr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+// ClearCache evicts every inactive torrent cache file. It returns the bytes
+// actually freed on disk and the logical amount of torrent data discarded.
+// The two differ for sparse .part files: clearing a 2.8 GB placeholder may
+// release only the few megabytes that were really allocated.
+func (m *Manager) ClearCache() (freed, cleared int64) {
+	before := m.CacheSizeOnDisk()
+	beforeLogical := m.cacheLogicalSize()
+	last := before
+	for i := 0; i < 5; i++ {
+		m.evictCache(-1)
+		// Give a just-finished reader a moment to release its handle; the
+		// next pass can then truncate the file that was still active.
+		time.Sleep(200 * time.Millisecond)
+		now := m.CacheSizeOnDisk()
+		if now >= last {
+			break
+		}
+		last = now
+	}
+	after := m.CacheSizeOnDisk()
+	afterLogical := m.cacheLogicalSize()
+	if after < before {
+		freed = before - after
+	}
+	if afterLogical < beforeLogical {
+		cleared = beforeLogical - afterLogical
+	}
+	return freed, cleared
 }
 
 // EvictCache applies the LRU quota immediately. It is safe to call from a
@@ -1881,11 +2324,17 @@ func (m *Manager) evictCache(target int64) int64 {
 			return nil
 		}
 		ref, ok := tracked[path]
-		if !ok {
-			return nil
-		}
 		info, statErr := d.Info()
 		if statErr != nil {
+			return nil
+		}
+		if !ok {
+			// Manual clear also has to release cache files the manager does
+			// not know about (e.g. leftovers from an old index). Keep the
+			// torrent client's piece database intact.
+			if target < 0 && !strings.EqualFold(filepath.Base(path), ".torrent.bolt.db") {
+				entries = append(entries, entry{path: path, info: info})
+			}
 			return nil
 		}
 		entries = append(entries, entry{path: path, ref: ref, info: info})
@@ -1932,12 +2381,7 @@ func (m *Manager) evictCache(target int64) int64 {
 		// Windows deleting a file still held by the torrent client leaves a
 		// delete-pending path that later fails with "Access is denied".
 		m.markNotComplete(e.ref)
-		// MarkNotComplete promotes a completed read-only file back to .part.
-		// Clear the attribute before the next download opens it for writing.
-		_ = os.Chmod(e.path, 0o644)
-		_ = os.Chmod(e.path+".part", 0o644)
-		_ = os.Truncate(e.path, 0)
-		_ = os.Truncate(e.path+".part", 0)
+		truncateCacheFile(e.path)
 		current -= size
 		freed += size
 	}
@@ -1946,6 +2390,20 @@ func (m *Manager) evictCache(target int64) int64 {
 		log.Printf("booktorr: cache eviction freed %d bytes", freed)
 	}
 	return freed
+}
+
+// truncateCacheFile clears both on-disk forms of a cache file: the given path
+// and its .part counterpart. MarkNotComplete can promote a completed read-only
+// file back to .part, so the write attribute is cleared as well.
+func truncateCacheFile(path string) {
+	other := path + ".part"
+	if strings.HasSuffix(path, ".part") {
+		other = strings.TrimSuffix(path, ".part")
+	}
+	for _, candidate := range []string{path, other} {
+		_ = os.Chmod(candidate, 0o644)
+		_ = os.Truncate(candidate, 0)
+	}
 }
 
 func (m *Manager) pruneEmptyDirs() {
@@ -2043,12 +2501,16 @@ type Info struct {
 	Peers         int              `json:"peers"`
 	Seeding       bool             `json:"seeding"`
 	Priority      int              `json:"priority"`
+	ParentID      int64            `json:"parent_id,omitempty"`
 	IndexMessage  string           `json:"index_message"`
 	IndexProgress float64          `json:"index_progress"`
 	AddedAt       time.Time        `json:"added_at"`
+	Children      []Info           `json:"children"`
+	BranchBooks   int              `json:"branch_books"`
+	BranchSize    int64            `json:"branch_size"`
 }
 
-// List returns a snapshot of all torrents (DB rows merged with live stats).
+// List returns a snapshot of all root torrents (DB rows merged with live stats).
 func (m *Manager) List() []Info {
 	rows, err := m.db.ListTorrents()
 	if err != nil {
@@ -2064,12 +2526,65 @@ func (m *Manager) List() []Info {
 			Status:    row.Status,
 			BookCount: row.BookCount,
 			Priority:  row.Priority,
+			ParentID:  row.ParentID,
 			AddedAt:   row.AddedAt,
 			Name:      row.InfoHash,
 		}
+		children, cerr := m.db.ListTorrentChildren(row.ID)
+		if cerr == nil {
+			info.Children = make([]Info, 0, len(children))
+			for _, c := range children {
+				info.Children = append(info.Children, Info{
+					ID:        c.ID,
+					InfoHash:  c.InfoHash,
+					Source:    c.Source,
+					Status:    c.Status,
+					BookCount: c.BookCount,
+					Priority:  c.Priority,
+					ParentID:  c.ParentID,
+					AddedAt:   c.AddedAt,
+					Name:      c.InfoHash,
+				})
+				info.BranchBooks += c.BookCount
+			}
+		}
+		info.BranchBooks += row.BookCount
 		m.mu.RLock()
 		mh := m.torrents[row.InfoHash]
+		childStates := make(map[string]*managed, len(info.Children))
+		for _, c := range info.Children {
+			if ch := m.torrents[c.InfoHash]; ch != nil {
+				childStates[c.InfoHash] = ch
+			}
+		}
 		m.mu.RUnlock()
+		for i := range info.Children {
+			c := &info.Children[i]
+			ch := childStates[c.InfoHash]
+			if ch == nil {
+				continue
+			}
+			ch.mu.RLock()
+			c.Status = ch.status
+			c.IndexMessage = ch.indexMessage
+			c.IndexProgress = ch.indexProgress
+			if ch.name != "" {
+				c.Name = ch.name
+			}
+			ch.mu.RUnlock()
+			t := ch.t
+			c.Length = t.Length()
+			c.Completed = t.BytesCompleted()
+			if c.Length > 0 {
+				c.Progress = float64(c.Completed) / float64(c.Length)
+			}
+			stats := t.Stats()
+			c.Uploaded = stats.BytesWrittenData.Int64()
+			c.Downloaded = stats.BytesReadUsefulData.Int64()
+			c.Peers = len(t.PeerConns())
+			c.Seeding = t.Info() != nil && t.Seeding()
+			info.BranchSize += c.Length
+		}
 		if mh != nil {
 			mh.mu.RLock()
 			info.Status = mh.status
@@ -2091,6 +2606,7 @@ func (m *Manager) List() []Info {
 			info.Downloaded = stats.BytesReadUsefulData.Int64()
 			info.Peers = len(t.PeerConns())
 			info.Seeding = t.Info() != nil && t.Seeding()
+			info.BranchSize += info.Length
 		}
 		out = append(out, info)
 	}
@@ -2110,15 +2626,118 @@ func (m *Manager) Get(hash string) (Info, bool) {
 
 // Delete drops a torrent, optionally removing the cached payload and shelf
 // files. Books on "My Shelf" can be kept in the catalog when keepShelf is true.
+// A root torrent that still has branches refuses to delete: use DeleteRoot so
+// each branch is removed through the full path and the database cascade is
+// never the only protection. Deleting a torrent whose row is already gone is a
+// no-op that still clears runtime objects and stored files, so a replace can
+// clean up the old root after ReplaceRootReattach has removed its row.
 func (m *Manager) Delete(hash string, keepShelf bool) error {
+	// Downloaded books on "My Shelf" are user data. A torrent deletion must
+	// never remove them, regardless of the caller's keepShelf argument.
+	keepShelf = true
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	row, err := m.db.GetTorrentByHash(hash)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		row = nil
+	}
+	if row != nil && row.ParentID == 0 {
+		count, err := m.db.CountTorrentChildren(row.ID)
+		if err != nil {
+			return err
+		}
+		if count > 0 {
+			return fmt.Errorf("torrent: %s has %d branch(es); use the root delete path", hash, count)
+		}
+	}
+
+	var shelfPaths []string
+	if row != nil {
+		shelfPaths, err = m.db.DeleteTorrentWithShelf(hash, keepShelf)
+		if err != nil {
+			return fmt.Errorf("torrent: delete database row: %w", err)
+		}
+	}
+
+	m.mu.Lock()
+	mh := m.torrents[hash]
+	delete(m.torrents, hash)
+	m.mu.Unlock()
+
+	if mh != nil {
+		mh.mu.RLock()
+		name := mh.name
+		storageDir := mh.storageDir
+		mh.mu.RUnlock()
+		mh.t.Drop()
+		if mh.storage != nil {
+			_ = mh.storage.Close()
+		}
+		if storageDir != "" {
+			if isSubDir(m.cfg.CacheDir, storageDir) {
+				_ = os.RemoveAll(storageDir)
+			}
+		} else if name != "" {
+			cachePath := filepath.Join(m.cfg.CacheDir, filepath.FromSlash(name))
+			if isSubDir(m.cfg.CacheDir, cachePath) && !m.cachePathShared(name) {
+				_ = os.RemoveAll(cachePath)
+			}
+		}
+	}
+
+	if row != nil && !strings.HasPrefix(row.Source, "magnet:") {
+		path := row.Source
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(m.cfg.DataDir, path)
+		}
+		_ = os.Remove(path)
+	}
+	if row == nil {
+		// ReplaceRootReattach has already removed the row, but the manager
+		// keeps its own .torrent copy; leaving it would let autoImportTorrents
+		// resurrect the deleted root on the next scan.
+		_ = os.Remove(filepath.Join(m.cfg.DataDir, "torrents", hash+".torrent"))
+	}
+	_ = os.Remove(filepath.Join(m.cfg.DataDir, "inpx", hash+".inpx"))
+	for _, p := range shelfPaths {
+		_ = os.Remove(p)
+	}
+
+	m.notifyTorrents()
+	m.notify("catalog", map[string]any{"reason": "delete", "info_hash": hash})
+
+	// Catalog cards and dictionary tails are large and not needed for the
+	// torrent row to disappear. Clean them in the background so a restart
+	// cannot resurrect the deleted torrent while SQLite is busy.
+	m.wg.Add(1)
+	m.cleanupWG.Add(1)
+	go func() {
+		defer m.cleanupWG.Done()
+		m.cleanupCatalog("delete")
+	}()
+	return nil
+}
+
+// DeleteBranch removes a single child branch fully: its torrent row, book
+// sources, orphan books/FTS5, local cache and .torrent file. It does not touch
+// the root torrent or other branches.
+func (m *Manager) DeleteBranch(hash string, keepShelf bool) error {
+	// Shelf downloads survive torrent deletion even if a caller asks to
+	// remove them; they are user data, not torrent cache.
+	keepShelf = true
 	row, err := m.db.GetTorrentByHash(hash)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrTorrentNotFound, hash)
 	}
+	if row.ParentID == 0 {
+		return fmt.Errorf("torrent: %s is not a branch", hash)
+	}
 
 	shelfPaths, err := m.db.DeleteTorrentWithShelf(hash, keepShelf)
 	if err != nil {
-		return fmt.Errorf("torrent: delete database row: %w", err)
+		return fmt.Errorf("torrent: delete branch database row: %w", err)
 	}
 
 	m.mu.Lock()
@@ -2162,12 +2781,45 @@ func (m *Manager) Delete(hash string, keepShelf bool) error {
 	m.notifyTorrents()
 	m.notify("catalog", map[string]any{"reason": "delete", "info_hash": hash})
 
-	// Catalog cards and dictionary tails are large and not needed for the
-	// torrent row to disappear. Clean them in the background so a restart
-	// cannot resurrect the deleted torrent while SQLite is busy.
 	m.wg.Add(1)
-	go m.cleanupCatalog("delete")
+	m.cleanupWG.Add(1)
+	go func() {
+		defer m.cleanupWG.Done()
+		m.cleanupCatalog("delete")
+	}()
 	return nil
+}
+
+// DeleteRoot removes a root torrent and all of its branches. Each branch is
+// deleted through the full path (book_sources, orphan books/FTS5, cache,
+// .torrent) so the deletion does not rely on the parent_id cascade. The
+// returned count is the number of deleted child additions.
+func (m *Manager) DeleteRoot(hash string, keepShelf bool) (int, error) {
+	root, err := m.db.GetTorrentByHash(hash)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s", ErrTorrentNotFound, hash)
+	}
+	if root.ParentID != 0 {
+		return 0, fmt.Errorf("torrent: %s is not a root", hash)
+	}
+
+	children, err := m.db.ListTorrentChildren(root.ID)
+	if err != nil {
+		return 0, err
+	}
+
+	var deleted int
+	for _, child := range children {
+		if err := m.DeleteBranch(child.InfoHash, keepShelf); err != nil {
+			return deleted, err
+		}
+		deleted++
+	}
+
+	if err := m.Delete(hash, keepShelf); err != nil {
+		return deleted, err
+	}
+	return deleted, nil
 }
 
 // cachePathShared reports whether another live torrent still uses the legacy
@@ -2188,6 +2840,13 @@ func (m *Manager) cachePathShared(name string) bool {
 		}
 	}
 	return false
+}
+
+// WaitCleanup waits for background catalog cleanups scheduled by Delete and
+// DeleteBranch. The delete handler uses it before VACUUM so orphan rows and
+// FTS entries are gone before SQLite compacts the file.
+func (m *Manager) WaitCleanup() {
+	m.cleanupWG.Wait()
 }
 
 func (m *Manager) cleanupCatalog(reason string) {
@@ -2236,12 +2895,76 @@ func (m *Manager) monitor() {
 	defer m.wg.Done()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	// The cache limit is a hard guard, not just a one-shot hint after a read.
+	// Re-check periodically so files that were inside the freshness grace
+	// window are evicted as soon as they become inactive.
+	evictTicker := time.NewTicker(30 * time.Second)
+	defer evictTicker.Stop()
 	for {
 		select {
 		case <-m.stop:
 			return
 		case <-ticker.C:
+			m.sampleActivity(time.Now())
 			m.notifyTorrents()
+		case <-evictTicker.C:
+			m.evictCache(0)
 		}
 	}
+}
+
+// sampleActivity records whether torrent traffic or indexing is happening.
+// Android uses Active() to acquire wake/wifi locks only during real work.
+func (m *Manager) sampleActivity(now time.Time) {
+	var total int64
+	busy := false
+	m.mu.RLock()
+	for _, mh := range m.torrents {
+		if mh == nil || mh.t == nil {
+			continue
+		}
+		stats := mh.t.Stats()
+		total += stats.BytesReadUsefulData.Int64() + stats.BytesWrittenData.Int64()
+		mh.mu.RLock()
+		status := mh.status
+		mh.mu.RUnlock()
+		if status == db.StatusGettingInfo || status == db.StatusIndexing {
+			busy = true
+		}
+	}
+	m.mu.RUnlock()
+	readers := m.hasActiveReaders()
+
+	m.activityMu.Lock()
+	if busy || readers || (m.hasActivitySample && total > m.lastActivityBytes) {
+		m.lastActivity = now
+	}
+	m.lastActivityBytes = total
+	m.hasActivitySample = true
+	m.activityMu.Unlock()
+}
+
+func (m *Manager) hasActiveReaders() bool {
+	m.activeMu.Lock()
+	defer m.activeMu.Unlock()
+	for _, count := range m.activeReaders {
+		if count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Active reports whether the manager is currently transferring, indexing or
+// streaming data. Idle periods return false so the Android service can release
+// its wake locks.
+func (m *Manager) Active() bool {
+	now := time.Now()
+	m.activityMu.Lock()
+	active := !m.lastActivity.IsZero() && now.Sub(m.lastActivity) < 3*time.Second
+	m.activityMu.Unlock()
+	if active {
+		return true
+	}
+	return m.hasActiveReaders()
 }

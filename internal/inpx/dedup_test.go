@@ -57,11 +57,11 @@ func TestCrossTorrentDedupAndWAL(t *testing.T) {
 	}
 	defer database.Close()
 
-	torrentA, err := database.InsertTorrent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "a.inpx")
+	torrentA, err := database.InsertTorrent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "a.inpx", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	torrentB, err := database.InsertTorrent("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "b.inpx")
+	torrentB, err := database.InsertTorrent("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "b.inpx", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -167,6 +167,15 @@ func (c *fetchCoordinator) start(bookID int64) *fetchJob {
 	return job
 }
 
+func (c *fetchCoordinator) hasActive() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.jobs) > 0
+}
+
 func (c *fetchCoordinator) wait(ctx context.Context, bookID int64) (*db.ShelfItem, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

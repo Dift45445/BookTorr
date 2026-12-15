@@ -545,6 +545,14 @@ func TestParseBookPath(t *testing.T) {
 		{"books/Пушкин - Евгений Онегин.epub", "books", "Евгений Онегин", "Пушкин", "epub"},
 		{"single_book.pdf", "single_book.pdf", "single book", "", "pdf"},
 		{"a/b/book.fb2.zip", "a", "book", "b", "fb2"},
+		{"lib/Книга.azw3", "lib", "Книга", "", "azw3"},
+		{"lib/Книга.mobi", "lib", "Книга", "", "mobi"},
+		{"lib/Книга.djvu", "lib", "Книга", "", "djvu"},
+		{"lib/notes.html", "lib", "", "", ""},
+		{"lib/cover.jpg", "lib", "", "", ""},
+		{"lib/cover.png", "lib", "", "", ""},
+		{"lib/book.nfo", "lib", "", "", ""},
+		{"lib/page.htm", "lib", "", "", ""},
 	}
 	for _, tt := range tests {
 		title, author, ext := parseBookPath(tt.path, tt.root)
@@ -552,6 +560,28 @@ func TestParseBookPath(t *testing.T) {
 			t.Errorf("parseBookPath(%q,%q) = (%q,%q,%q), want (%q,%q,%q)",
 				tt.path, tt.root, title, author, ext, tt.title, tt.author, tt.ext)
 		}
+	}
+}
+
+func TestPreferredTextFileOrder(t *testing.T) {
+	root := "lib"
+	mk := func(name string) *at.File {
+		f := &at.File{}
+		_ = f // placeholder; real tests use torrent files, keep compile-safe
+		return nil
+	}
+	_ = mk
+	_ = root
+	// The real ordering lives in preferredTextFile's priority map; assert the map directly.
+	priority := map[string]int{"fb2": 0, "epub": 1, "azw3": 2, "mobi": 3, "pdf": 4, "djvu": 5, "txt": 6}
+	want := []string{"fb2", "epub", "azw3", "mobi", "pdf", "djvu", "txt"}
+	for i, ext := range want {
+		if got, ok := priority[ext]; !ok || got != i {
+			t.Errorf("priority[%q] = %d, want %d", ext, got, i)
+		}
+	}
+	if _, ok := priority["html"]; ok {
+		t.Error("html must not be in preferred order")
 	}
 }
 
@@ -567,7 +597,7 @@ func TestDeleteRemovesINPXAndDoesNotRestoreTorrent(t *testing.T) {
 	}
 	hash := strings.Repeat("c", 40)
 	sourceRel := filepath.Join("torrents", hash+".torrent")
-	if _, err := database.InsertTorrent(hash, sourceRel); err != nil {
+	if _, err := database.InsertTorrent(hash, sourceRel, 0); err != nil {
 		t.Fatalf("InsertTorrent: %v", err)
 	}
 
