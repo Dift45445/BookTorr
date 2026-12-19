@@ -1,11 +1,13 @@
 import React from 'react';
 import {Alert, Button, Card, Label, Progress, Spin, Switch, Text} from '@gravity-ui/uikit';
 import {ArrowRotateRight, FileArrowDown} from '@gravity-ui/icons';
+import {activeRemote} from '../../api';
 import {useApp} from '../../app-context';
 import {useIsMobile} from '../../hooks';
 import {Col, Grid, Row} from '../../page-constructor-grid';
 import {SettingRow, SettingsSection} from '../../components/ui';
 import {fmtBytes} from '../../utils';
+import {AboutSection} from './AboutSection';
 import {fmtReleaseDate} from './utils';
 
 export function UpdateSection() {
@@ -30,11 +32,14 @@ export function UpdateSection() {
       : 0;
   const updateReady = updateDownload?.status === 'ready';
   const updateDownloading = updateDownload?.status === 'downloading';
+  const remote = activeRemote();
+  const selfHostAndroid = isAndroid && !remote;
   const currentVersion = versionInfo?.display || updateCheck?.current_version || 'неизвестна';
   const currentChannel = versionInfo?.channel || updateCheck?.current_channel || '—';
 
   return (
-    <SettingsSection title="Обновления приложения">
+    <>
+    <SettingsSection title="Обновление">
       <SettingRow
         title="Автоматически проверять обновления"
         subtitle="Проверка выполняется в фоне; скачивание и установка — только после подтверждения"
@@ -192,10 +197,14 @@ export function UpdateSection() {
                 loading={updateBusy}
                 onClick={() => void applyUpdate()}
               >
-                {isAndroid ? 'Установить APK' : 'Установить и перезапустить'}
+                {selfHostAndroid
+                  ? 'Установить APK'
+                  : remote && isAndroid
+                    ? 'Установить на сервере'
+                    : 'Установить и перезапустить'}
               </Button>
             )}
-            {updateDownload?.path && !isAndroid ? (
+            {updateDownload?.path && !selfHostAndroid ? (
               <Text color="secondary" className="bt-update-path">
                 {updateDownload.path}
               </Text>
@@ -228,5 +237,7 @@ export function UpdateSection() {
         </div>
       ) : null}
     </SettingsSection>
+    <AboutSection />
+    </>
   );
 }

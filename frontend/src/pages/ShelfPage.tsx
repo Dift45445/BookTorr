@@ -12,7 +12,6 @@ import {
   Alert,
   Button,
   Card,
-  Flex,
   Label,
   Menu,
   MenuDivider,
@@ -32,11 +31,11 @@ import {
   LayoutColumns3,
   LayoutList,
   Magnifier,
-  PersonPlus,
   Sliders,
 } from '@gravity-ui/icons';
 import {api, assetURL, errorMessage} from '../api';
 import {BookCover, bookCoverURL} from '../components/BookCover';
+import {AudioShelfCard} from '../components/AudioShelfCard';
 import {BookCard} from '../components/BookCard';
 import {CollectionDialog} from '../components/CollectionDialog';
 import {ShelfBookDialog} from '../components/ShelfBookDialog';
@@ -46,7 +45,7 @@ import {ShelfSeriesSuggestionCard} from '../components/ShelfSeriesSuggestionCard
 import {ShelfSortSettingsDialog} from '../components/ShelfSortSettingsDialog';
 import {useApp} from '../app-context';
 import {useIsMobile} from '../hooks';
-import {authorNames} from '../utils';
+import {authorNames, hasAudio, isAudioOnly} from '../utils';
 import {EmptyState} from '../components/ui';
 import {LiveLibImportDialog} from '../components/LiveLibImportDialog';
 import {clampShelfCoverScale, type BooksView} from '../prefs';
@@ -60,7 +59,7 @@ import {
 } from '../shelf-utils';
 import type {Collection, ShelfCollection, ShelfItem, ShelfResponse} from '../types';
 
-type ShelfTab = 'books' | 'favorites' | 'authors' | 'collections';
+type ShelfTab = 'books' | 'audio' | 'favorites' | 'collections';
 type SortSettingsTab = 'order' | 'years' | 'collections';
 
 function findScrollParent(element: HTMLElement): HTMLElement | null {
@@ -120,8 +119,6 @@ export function ShelfPage() {
   const suppressSortTapRef = useRef(0);
   const pendingFlipRef = useRef<Map<number, DOMRect> | null>(null);
   const pendingDropRef = useRef<{bookId: number; rect: DOMRect} | null>(null);
-  const shelfRef = useRef(shelf);
-  shelfRef.current = shelf;
 
   const coverScale = clampShelfCoverScale(prefs.shelfCoverScale);
   const shelfStyle = {'--bt-cover-scale': String(coverScale)} as React.CSSProperties;
@@ -236,7 +233,14 @@ export function ShelfPage() {
     );
   }, [shelf, collections]);
 
-  const baseItems = searchQuery.trim() ? searchItems || [] : shelf;
+  const textShelf = useMemo(() => shelf.filter((item) => !isAudioOnly(item.book)), [shelf]);
+  const audioShelf = useMemo(() => shelf.filter((item) => hasAudio(item.book)), [shelf]);
+  const textShelfRef = useRef(textShelf);
+  textShelfRef.current = textShelf;
+
+  const baseItems = searchQuery.trim()
+    ? (searchItems || []).filter((item) => !isAudioOnly(item.book))
+    : textShelf;
   const filteredItems = useMemo(
     () => filterShelf(baseItems, {yearDecade, collection: activeCollection}),
     [baseItems, yearDecade, activeCollection],
@@ -251,8 +255,8 @@ export function ShelfPage() {
     !searchQuery.trim();
 
   const displayShelf = useMemo(() => {
-    if (!manualEnabled || !dragPreviewIds) return shelf;
-    const byId = new Map(shelf.map((item) => [item.book_id, item]));
+    if (!manualEnabled || !dragPreviewIds) return textShelf;
+    const byId = new Map(textShelf.map((item) => [item.book_id, item]));
     const next: ShelfItem[] = [];
     const seen = new Set<number>();
     for (const id of dragPreviewIds) {
@@ -262,18 +266,18 @@ export function ShelfPage() {
         seen.add(id);
       }
     }
-    for (const item of shelf) {
+    for (const item of textShelf) {
       if (!seen.has(item.book_id)) next.push(item);
     }
     return next;
-  }, [shelf, manualEnabled, dragPreviewIds]);
+  }, [textShelf, manualEnabled, dragPreviewIds]);
 
   const sortSections = useMemo(() => {
     if (!sortMode) return [];
     if (manualEnabled) return groupShelf(displayShelf, 'manual', 'none');
-    const items = filterShelf(shelf, {yearDecade, collection: activeCollection});
+    const items = filterShelf(textShelf, {yearDecade, collection: activeCollection});
     return groupShelf(items, order, groupBy);
-  }, [sortMode, manualEnabled, displayShelf, shelf, yearDecade, activeCollection, order, groupBy]);
+  }, [sortMode, manualEnabled, displayShelf, textShelf, yearDecade, activeCollection, order, groupBy]);
 
   const sortSelectedItem = sortSelectedId
     ? shelf.find((item) => item.book_id === sortSelectedId) || null
@@ -346,7 +350,7 @@ export function ShelfPage() {
 
   const moveSelected = (insertIndex: number) => {
     if (!sortSelectedId || !manualEnabled) return;
-    const ids = shelf.map((item) => item.book_id);
+    const ids = textShelf.map((item) => item.book_id);
     const from = ids.indexOf(sortSelectedId);
     if (from < 0) return;
     const without = ids.filter((id) => id !== sortSelectedId);
@@ -375,7 +379,7 @@ export function ShelfPage() {
     const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
-    const startIds = shelfRef.current.map((entry) => entry.book_id);
+    const startIds = textShelfRef.current.map((entry) => entry.book_id);
     let lastX = startX;
     let lastY = startY;
     let active = false;
@@ -592,7 +596,8 @@ export function ShelfPage() {
     setSortSettingsOpen(true);
   };
 
-  const openDetails = (item: ShelfItem, coverRect?: DOMRect | null) => {
+  const openDetails = (_book: ShelfItem['book'], item?: ShelfItem, coverRect?: DOMRect | null) => {
+    if (!item) return;
     setDetailsItem(item);
     setDetailsCoverRect(coverRect || null);
   };
@@ -700,7 +705,7 @@ export function ShelfPage() {
         Все книги
       </Button>
       {collections.map((collection) => {
-        const count = shelfCollectionItems(shelf, collection).length;
+        const count = shelfCollectionItems(textShelf, collection).length;
         return (
           <Button
             key={collection.id}
@@ -737,7 +742,7 @@ export function ShelfPage() {
               Моя полка
             </Text>
             <Text as="p" color="secondary" className="bt-subtitle">
-              Скачанные книги, избранное и любимые авторы.
+              Скачанные книги и аудиокниги, избранное.
             </Text>
           </div>
           <div className="bt-shelf-head-actions">
@@ -795,8 +800,8 @@ export function ShelfPage() {
             }}
             options={[
               {value: 'books', content: 'Книги'},
+              {value: 'audio', content: 'Аудиокниги'},
               {value: 'favorites', content: 'Избранное'},
-              {value: 'authors', content: 'Любимые авторы'},
               {value: 'collections', content: 'Коллекции'},
             ]}
             className="bt-shelf-tabs"
@@ -866,7 +871,7 @@ export function ShelfPage() {
                   : 'Найдено ' +
                     filteredItems.length +
                     ' из ' +
-                    shelf.length +
+                    textShelf.length +
                     (activeCollection || yearDecade !== 'all' ? ' (с учётом фильтра)' : '')}
               </Text>
             ) : null}
@@ -1038,6 +1043,29 @@ export function ShelfPage() {
         </>
       ) : null}
 
+      {tab === 'audio' ? (
+        <div className="bt-shelf-audio" style={shelfStyle}>
+          {audioShelf.length ? (
+            <>
+              <div className="bt-shelf-audio-head">
+                <Text color="secondary">
+                  Аудиокниг на полке: {audioShelf.length}
+                </Text>
+              </div>
+              <div className="bt-audio-list">
+                {audioShelf.map((item) => (
+                  <AudioShelfCard key={item.id} item={item} onOpenDetails={openDetails} />
+                ))}
+              </div>
+            </>
+          ) : (
+            <EmptyState title="Аудиокниг на полке пока нет">
+              Найдите аудиокнигу в каталоге и нажмите «Добавить на полку».
+            </EmptyState>
+          )}
+        </div>
+      ) : null}
+
       {tab === 'collections' ? (
         <div className="bt-shelf-books" style={shelfStyle}>
           {seriesSuggestions.length ? (
@@ -1097,7 +1125,6 @@ export function ShelfPage() {
       ) : null}
 
       {tab === 'favorites' ? <FavoritesTab /> : null}
-      {tab === 'authors' ? <AuthorsTab /> : null}
 
       <LiveLibImportDialog
         file={importFile}
@@ -1227,84 +1254,6 @@ function FavoritesTab() {
           Нажмите «В избранное» на карточке книги в поиске.
         </EmptyState>
       )}
-    </>
-  );
-}
-
-function AuthorsTab() {
-  const app = useApp();
-  const {favoriteAuthors, loadAuthors, addFavoriteAuthor, removeFavoriteAuthor, openCatalogItem} = app;
-  const [authorInput, setAuthorInput] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    void loadAuthors();
-  }, [loadAuthors]);
-
-  const addAuthor = async (name: string) => {
-    if (!name.trim()) return;
-    await addFavoriteAuthor(name.trim());
-    setAuthorInput('');
-  };
-
-  return (
-    <>
-      <Card view="outlined" style={{padding: 16}}>
-        <Flex gap="spacing-3" alignItems="center" wrap>
-          <TextInput
-            size="l"
-            value={authorInput}
-            onUpdate={setAuthorInput}
-            placeholder="Имя автора, например: Иван Иванов"
-            aria-label="Любимый автор"
-            startContent={<PersonPlus width={16} height={16} />}
-            style={{flex: 1, minWidth: 200}}
-          />
-          <Button view="action" size="l" type="submit" loading={busy} onClick={() => void addAuthor(authorInput)}>
-            Добавить
-          </Button>
-        </Flex>
-      </Card>
-
-      <Card view="outlined" className="bt-authors-list">
-        {favoriteAuthors.length ? (
-          <div className="bt-authors-items">
-            {favoriteAuthors.map((author, index) => {
-              const countLabel = author.book_count ? author.book_count + ' книг' : 'любимый автор';
-              return (
-                <div key={author.author_name} className="bt-authors-item">
-                  <Flex alignItems="center" justifyContent="space-between" gap="spacing-4" className="bt-authors-row">
-                    <Flex direction="column" gap="spacing-1" style={{minWidth: 0, flex: 1}}>
-                      <Text variant="subheader-2" ellipsis>{author.author_name}</Text>
-                      <Text variant="body-1" color="secondary">{countLabel}</Text>
-                    </Flex>
-                    <Flex alignItems="center" gap="spacing-2" style={{flexShrink: 0}} className="bt-authors-actions">
-                      <Button
-                        view="outlined"
-                        size="m"
-                        onClick={() => void openCatalogItem('author', author.author_name)}
-                      >
-                        Книги
-                      </Button>
-                      <Button
-                        view="flat"
-                        size="m"
-                        onClick={() => void removeFavoriteAuthor(author.author_name)}
-                      >
-                        Удалить
-                      </Button>
-                    </Flex>
-                  </Flex>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="bt-authors-empty">
-            <Text color="secondary">Пока нет любимых авторов.</Text>
-          </div>
-        )}
-      </Card>
     </>
   );
 }

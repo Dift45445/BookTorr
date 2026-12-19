@@ -20,7 +20,7 @@ func restartProcess() error {
 	workDir, _ := os.Getwd()
 	script := filepath.Join(os.TempDir(), fmt.Sprintf("booktorr-restart-%d.ps1", os.Getpid()))
 	args := make([]string, 0, len(os.Args)-1)
-	for _, arg := range os.Args[1:] {
+	for _, arg := range restartArgs(os.Args[1:]) {
 		args = append(args, psQuote(arg))
 	}
 	argList := "@()"

@@ -12,6 +12,7 @@ import '@gravity-ui/uikit/styles/styles.css';
 import './styles/theme.css';
 import './styles/app.css';
 import {AppProvider} from './app-context';
+import {AudioPlayerProvider} from './audio/AudioPlayerContext';
 import {App} from './App';
 
 configure({lang: 'ru'});
@@ -25,7 +26,9 @@ createRoot(container).render(
   <ThemeProvider theme="light">
     <ToasterProvider toaster={toaster}>
       <AppProvider>
-        <App />
+        <AudioPlayerProvider>
+          <App />
+        </AudioPlayerProvider>
       </AppProvider>
       <ToasterComponent />
     </ToasterProvider>

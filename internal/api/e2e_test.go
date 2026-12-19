@@ -1603,10 +1603,14 @@ func TestSpeedtestEndpoint(t *testing.T) {
 }
 
 func TestNetworkPauseLoopbackAuth(t *testing.T) {
-	srv, _, _, done := newAuditServer(t)
+	srv, database, _, done := newAuditServer(t)
 	defer done()
 
 	_ = enableAuth(t, srv, "tester", "s3cr3t")
+	// Simulate a LAN host: non-loopback requests are gated by host_mode.
+	if err := database.SetSetting("host_mode", "true"); err != nil {
+		t.Fatal(err)
+	}
 
 	// Loopback callers are allowed through auth for this single control
 	// endpoint (Android foreground service).

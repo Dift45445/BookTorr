@@ -60,6 +60,20 @@ func (s *Service) fetchWithProgress(ctx context.Context, bookID, sourceID int64,
 		return nil, fmt.Errorf("book %d: %w", bookID, err)
 	}
 
+	if sourceID == 0 && strings.EqualFold(strings.TrimSpace(book.Ext), "audio") {
+		// Audiobooks stream from the torrent: adding one to "My Shelf" only
+		// registers the card so it appears in the Audiobooks section. Offline
+		// tracks are downloaded separately via /api/shelf/{id}/download-audio.
+		if item, err := s.DB.GetShelfItemByBookID(bookID); err == nil {
+			return item, nil
+		}
+		audioDir := filepath.Join(s.BooksDir, fmt.Sprintf("audio_%d", bookID))
+		if err := s.DB.AddToShelf(bookID, audioDir, nil, ""); err != nil {
+			return nil, fmt.Errorf("save shelf entry: %w", err)
+		}
+		return s.DB.GetShelfItemByBookID(bookID)
+	}
+
 	var src db.BookSource
 	if sourceID > 0 {
 		resolved, srcErr := s.DB.GetBookSource(sourceID)

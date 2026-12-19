@@ -21,6 +21,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anacrolix/torrent/metainfo"
@@ -46,13 +47,20 @@ type Server struct {
 	Update  *update.Manager
 
 	// ListenPort and OPDSOnly are filled by the command-line entry point.
-	ListenPort int
-	OPDSOnly   bool
+	ListenPort           int
+	OPDSOnly             bool
+	DiscoveryScanTimeout time.Duration
 
 	fetches           *fetchCoordinator
 	collectionFetches *collectionFetchStore
 	liveLibPreviews   *liveLibPreviewStore
 	audioJobs         *audioJobStore
+	clients           *clientRegistry
+
+	storageMu         sync.RWMutex
+	booksDirOverride  string
+	coversDirOverride string
+	instanceMu        sync.Mutex
 }
 
 // NewServer creates an API server.
@@ -66,6 +74,8 @@ func NewServer(database *db.DB, mgr *torrent.Manager, shelf *extractor.Service, 
 	s.collectionFetches = newCollectionFetchStore()
 	s.liveLibPreviews = newLiveLibPreviewStore()
 	s.audioJobs = newAudioJobStore()
+	s.clients = newClientRegistry()
+	s.initStorageDirs()
 	return s
 }
 
@@ -83,6 +93,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
+	mux.HandleFunc("POST /api/discovery/scan", s.handleDiscoveryScan)
+	mux.HandleFunc("POST /api/clients/heartbeat", s.handleClientHeartbeat)
 	mux.HandleFunc("GET /opds", s.handleOPDSRoot)
 	mux.HandleFunc("GET /opds/", s.handleOPDSRoot)
 	mux.HandleFunc("GET /opds/opensearch.xml", s.handleOPDSOpenSearch)
@@ -105,13 +117,14 @@ func (s *Server) Handler() http.Handler {
 		})
 		mux.HandleFunc("GET /api/books/{id}/download", s.handleDownloadBook)
 		mux.HandleFunc("GET /api/books/{id}/playlist.m3u8", s.handleBookPlaylist)
+		mux.HandleFunc("POST /api/books/{id}/cover", s.handleUploadBookCover)
 		mux.HandleFunc("GET /api/books/{id}/audio/{idx}/{file}", s.handleStreamAudio)
 		mux.HandleFunc("GET /api/books/{id}/audio/{idx}", s.handleStreamAudio)
 		mux.HandleFunc("GET /api/books/{id}/cover", s.handleBookCover)
 		mux.HandleFunc("GET /api/books/{id}/cover.jpg", s.handleBookCover)
 		mux.HandleFunc("GET /api/shelf/{id}/cover", s.handleShelfCover)
 		mux.HandleFunc("GET /api/speedtest", s.handleSpeedtest)
-		return recoverMiddleware(corsMiddleware(s.authMiddleware(mux)))
+		return s.wrapHandler(mux)
 	}
 
 	mux.HandleFunc("GET /api/torrents", s.handleListTorrents)
@@ -174,6 +187,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/shelf/{book_id}/audio-status", s.handleAudioStatus)
 	mux.HandleFunc("GET /api/books/{id}/cover", s.handleBookCover)
 	mux.HandleFunc("GET /api/books/{id}/cover.jpg", s.handleBookCover)
+	mux.HandleFunc("POST /api/books/{id}/cover", s.handleUploadBookCover)
 	mux.HandleFunc("GET /api/shelf/{id}/cover", s.handleShelfCover)
 	mux.HandleFunc("GET /api/speedtest", s.handleSpeedtest)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
@@ -188,7 +202,14 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
-	return recoverMiddleware(corsMiddleware(s.authMiddleware(mux)))
+	return s.wrapHandler(mux)
+}
+
+// wrapHandler applies the common middleware chain. LAN host mode is checked
+// before CORS/auth so a server with LAN hosting disabled does not answer any
+// request from another device (including preflight or /api/health).
+func (s *Server) wrapHandler(mux http.Handler) http.Handler {
+	return webSecurityHeadersMiddleware(s.lanAccessMiddleware(recoverMiddleware(corsMiddleware(s.authMiddleware(mux)))))
 }
 
 // corsMiddleware allows the Web UI to talk to a remote BookTorr instance. The
@@ -1546,7 +1567,7 @@ func (s *Server) handleGetBook(w http.ResponseWriter, r *http.Request) {
 	s.attachLiveSources(book)
 	resp := map[string]any{"book": toBookJSON(*book, true)}
 	if item, err := s.DB.GetShelfItemByBookID(id); err == nil {
-		resp["shelf"] = toShelfJSON(*item)
+		resp["shelf"] = s.toShelfJSON(*item)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -1577,7 +1598,7 @@ func (s *Server) handleFetchBook(w http.ResponseWriter, r *http.Request) {
 		}
 		s.notifyShelfChange(item.BookID)
 		s.shelfCoverStep(item.BookID)
-		writeJSON(w, http.StatusOK, toShelfJSON(*item))
+		writeJSON(w, http.StatusOK, s.toShelfJSON(*item))
 		return
 	}
 	item, err := s.fetches.wait(r.Context(), id)
@@ -1598,7 +1619,7 @@ func (s *Server) handleFetchBook(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notifyShelfChange(item.BookID)
 	s.shelfCoverStep(item.BookID)
-	writeJSON(w, http.StatusOK, toShelfJSON(*item))
+	writeJSON(w, http.StatusOK, s.toShelfJSON(*item))
 }
 
 // resolveBookSource looks up a source id globally. A source that belongs to
@@ -1627,6 +1648,20 @@ func (s *Server) handleDownloadBook(w http.ResponseWriter, r *http.Request) {
 	}
 	format := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("format")), "."))
 	sourceID, _ := strconv.ParseInt(r.URL.Query().Get("source_id"), 10, 64)
+	if sourceID == 0 && format == "" {
+		// An audio-only card has no single "book file": serve its first audio
+		// source instead of trying to fetch the virtual "audio" extension.
+		if book, err := s.DB.GetBook(id); err == nil && strings.EqualFold(strings.TrimSpace(book.Ext), "audio") {
+			if sources, srcErr := s.DB.ListSources(id); srcErr == nil {
+				for _, src := range sources {
+					if isAudioBookExt(src.Ext) {
+						sourceID = src.ID
+						break
+					}
+				}
+			}
+		}
+	}
 
 	if sourceID == 0 && format == "epub" {
 		book, err := s.DB.GetBook(id)
@@ -1941,6 +1976,11 @@ func (s *Server) handleBookPlaylist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	tracks, err := s.DB.GetBookAudioTracks(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	sourceID, _ := strconv.ParseInt(r.URL.Query().Get("source_id"), 10, 64)
 	if sourceID > 0 {
 		src, otherBook, err := s.resolveBookSource(id, sourceID)
@@ -1955,38 +1995,27 @@ func (s *Server) handleBookPlaylist(w http.ResponseWriter, r *http.Request) {
 		if src != nil {
 			// A specific audio source was chosen: list only the tracks that
 			// belong to that torrent (stale ids fall through to the full list).
-			tracks, err := s.DB.GetBookAudioTracks(id)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
 			filtered := tracks[:0]
 			for _, t := range tracks {
 				if t.TorrentHash == src.TorrentHash {
 					filtered = append(filtered, t)
 				}
 			}
-			if len(filtered) == 0 {
-				writeError(w, http.StatusNotFound, "audiobook tracks not found")
-				return
-			}
-			s.writePlaylist(w, r, id, filtered)
-			return
+			tracks = filtered
 		}
-	}
-	tracks, err := s.DB.GetBookAudioTracks(id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
 	}
 	if len(tracks) == 0 {
 		writeError(w, http.StatusNotFound, "audiobook tracks not found")
 		return
 	}
-	s.writePlaylist(w, r, id, tracks)
+	start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+	if start < 0 || start >= len(tracks) {
+		start = 0
+	}
+	s.writePlaylist(w, r, id, tracks[start:], start)
 }
 
-func (s *Server) writePlaylist(w http.ResponseWriter, r *http.Request, id int64, tracks []db.AudioTrack) {
+func (s *Server) writePlaylist(w http.ResponseWriter, r *http.Request, id int64, tracks []db.AudioTrack, start int) {
 	baseURL := requestBaseURL(r)
 	tokenQuery := ""
 	if cfg := s.authConfig(); cfg.Enabled && cfg.Token != "" {
@@ -1996,13 +2025,14 @@ func (s *Server) writePlaylist(w http.ResponseWriter, r *http.Request, id int64,
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"book-%d.m3u8\"", id))
 	fmt.Fprintln(w, "#EXTM3U")
 	for i, track := range tracks {
+		idx := start + i
 		title := strings.TrimSpace(track.Title)
 		if title == "" {
-			title = fmt.Sprintf("\u0413\u043b\u0430\u0432\u0430 %d", i+1)
+			title = fmt.Sprintf("\u0413\u043b\u0430\u0432\u0430 %d", idx+1)
 		}
 		title = strings.NewReplacer("\r", " ", "\n", " ").Replace(title)
 		fmt.Fprintf(w, "#EXTINF:-1,\u0413\u043b\u0430\u0432\u0430 %d - %s\n%s/api/books/%d/audio/%d/stream.%s%s\n",
-			i+1, title, baseURL, id, i, strings.ToLower(track.Ext), tokenQuery)
+			idx+1, title, baseURL, id, idx, strings.ToLower(track.Ext), tokenQuery)
 	}
 }
 
@@ -2136,19 +2166,20 @@ func (s *Server) handleOpenLocal(w http.ResponseWriter, r *http.Request) {
 // ---- shelf ----
 
 type shelfJSON struct {
-	ID          int64     `json:"id"`
-	BookID      int64     `json:"book_id"`
-	LocalPath   string    `json:"local_path"`
-	Annotation  string    `json:"annotation"`
-	Publisher   string    `json:"publisher,omitempty"`
-	City        string    `json:"city,omitempty"`
-	PubYear     string    `json:"pub_year,omitempty"`
-	ISBN        string    `json:"isbn,omitempty"`
-	Translators string    `json:"translators,omitempty"`
-	HasCover    bool      `json:"has_cover"`
-	CoverURL    string    `json:"cover_url,omitempty"`
-	AddedAt     time.Time `json:"added_at"`
-	Book        bookJSON  `json:"book"`
+	ID           int64     `json:"id"`
+	BookID       int64     `json:"book_id"`
+	LocalPath    string    `json:"local_path"`
+	Annotation   string    `json:"annotation"`
+	Publisher    string    `json:"publisher,omitempty"`
+	City         string    `json:"city,omitempty"`
+	PubYear      string    `json:"pub_year,omitempty"`
+	ISBN         string    `json:"isbn,omitempty"`
+	Translators  string    `json:"translators,omitempty"`
+	HasCover     bool      `json:"has_cover"`
+	CoverURL     string    `json:"cover_url,omitempty"`
+	CoverVersion int64     `json:"cover_version,omitempty"`
+	AddedAt      time.Time `json:"added_at"`
+	Book         bookJSON  `json:"book"`
 
 	SearchSnippet string `json:"search_snippet,omitempty"`
 	SearchField   string `json:"search_field,omitempty"`
@@ -2160,12 +2191,12 @@ type shelfJSON struct {
 	OfflineAudio  bool    `json:"offline_audio"`
 }
 
-func toShelfJSON(it db.ShelfItem) shelfJSON {
+func (s *Server) toShelfJSON(it db.ShelfItem) shelfJSON {
 	out := shelfJSON{
 		ID: it.ID, BookID: it.BookID, LocalPath: it.LocalPath,
 		Annotation: it.Annotation, Publisher: it.Publisher, City: it.City,
 		PubYear: it.PubYear, ISBN: it.ISBN, Translators: it.Translators,
-		HasCover: it.HasCover, AddedAt: it.AddedAt,
+		HasCover: it.HasCover, CoverVersion: s.coverVersion(it.BookID), AddedAt: it.AddedAt,
 		Book: toBookJSON(it.Book, true),
 	}
 	// The cover endpoint extracts covers on demand (disk cache, my_books file,
@@ -2193,7 +2224,7 @@ func (s *Server) handleListShelf(w http.ResponseWriter, r *http.Request) {
 	for i := range matches {
 		entry := &matches[i]
 		s.attachLiveSources(&entry.item.Book)
-		item := toShelfJSON(entry.item)
+		item := s.toShelfJSON(entry.item)
 		if query != "" {
 			item.SearchSnippet = entry.snippet
 			item.SearchField = entry.field
@@ -2230,7 +2261,11 @@ func (s *Server) handleDeleteShelf(w http.ResponseWriter, r *http.Request) {
 		}
 		switch strings.ToLower(r.URL.Query().Get("delete_file")) {
 		case "1", "true", "yes":
-			_ = os.Remove(it.LocalPath)
+			if info, statErr := os.Stat(it.LocalPath); statErr == nil && info.IsDir() {
+				_ = os.RemoveAll(it.LocalPath)
+			} else {
+				_ = os.Remove(it.LocalPath)
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return

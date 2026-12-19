@@ -12,6 +12,8 @@ import {ShelfPage} from './pages/ShelfPage';
 import {TorrentsPage} from './pages/TorrentsPage';
 import {SettingsPage} from './pages/SettingsPage';
 import {ConnectionBadge} from './components/ui';
+import {AudioPlayerBar} from './audio/AudioPlayerBar';
+import {ReaderOverlay} from './reader/ReaderOverlay';
 
 const LOGO_URL = import.meta.env.BASE_URL + 'logo.png';
 
@@ -259,6 +261,8 @@ export function App() {
   return (
     <div className="bt-app">
       {header}
+      <AudioPlayerBar />
+      <ReaderOverlay />
 
       <Dialog
         open={confirmState.open}

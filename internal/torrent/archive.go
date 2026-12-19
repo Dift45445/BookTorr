@@ -114,11 +114,18 @@ type AudioStream struct {
 	prefetch   func()
 	prefetched bool
 	onClose    func()
+	onPos      func(int64)
 }
 
 // NewAudioStream wraps a torrent reader with range/prefetch tracking.
 func NewAudioStream(reader *TorrentFileReaderAt, prefetch func()) *AudioStream {
 	return &AudioStream{reader: reader, size: reader.Size(), prefetch: prefetch}
+}
+
+func (s *AudioStream) notifyPos() {
+	if s.onPos != nil {
+		s.onPos(s.pos)
+	}
 }
 
 func (s *AudioStream) Read(p []byte) (int, error) {
@@ -127,6 +134,9 @@ func (s *AudioStream) Read(p []byte) (int, error) {
 	}
 	n, err := s.reader.ReadAt(p, s.pos)
 	s.pos += int64(n)
+	if n > 0 {
+		s.notifyPos()
+	}
 	s.maybePrefetch()
 	return n, err
 }
@@ -147,6 +157,7 @@ func (s *AudioStream) Seek(offset int64, whence int) (int64, error) {
 		return 0, errors.New("torrent: negative seek position")
 	}
 	s.pos = pos
+	s.notifyPos()
 	return pos, nil
 }
 
@@ -390,6 +401,7 @@ func (m *Manager) withBookArchive(ctx context.Context, bookID, sourceID int64, e
 				" отсутствует в раздаче — каталог .inpx не соответствует файлам торрента")
 			continue
 		}
+		m.resetMissingFile(c.mh, c.file)
 		if fileComplete(c.file) {
 			if progress != nil {
 				progress(c.file.Length(), c.file.Length())

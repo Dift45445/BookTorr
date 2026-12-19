@@ -109,11 +109,11 @@ type offlineManifest struct {
 }
 
 func (s *Server) audioDir(bookID int64) string {
-	return filepath.Join(s.DataDir, "my_books", fmt.Sprintf("audio_%d", bookID))
+	return filepath.Join(s.booksDir(), fmt.Sprintf("audio_%d", bookID))
 }
 
 func (s *Server) audioTempDir(bookID int64) string {
-	return filepath.Join(s.DataDir, "my_books", fmt.Sprintf("audio_%d.tmp", bookID))
+	return filepath.Join(s.booksDir(), fmt.Sprintf("audio_%d.tmp", bookID))
 }
 
 func (s *Server) readAudioManifest(bookID int64) (*offlineManifest, error) {
@@ -345,7 +345,7 @@ func (s *Server) handleDeleteAudio(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOpenShelfFolder(w http.ResponseWriter, r *http.Request) {
-	dir := filepath.Join(s.DataDir, "my_books")
+	dir := s.booksDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

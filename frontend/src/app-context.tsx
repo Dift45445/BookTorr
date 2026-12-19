@@ -28,7 +28,13 @@ import {
   updateCachedStoredAuth,
 } from './api';
 import {bridge, callBridge, isAndroidApp, loadNativePrefs, type NativePrefs} from './bridge';
-import {setUIPrefs, uiPrefs, type UIPrefs} from './prefs';
+import {
+  AUDIO_PLAYER_BUILTIN,
+  audioPlayerPreference,
+  setUIPrefs,
+  uiPrefs,
+  type UIPrefs,
+} from './prefs';
 import type {
   AppVersion,
   AudioStatus,
@@ -55,7 +61,9 @@ import type {
   UpdateDownload,
   UpdateStatusResponse,
 } from './types';
-import {fmtBytes} from './utils';
+import {fmtBytes, isAudioOnly} from './utils';
+import {setCoverVersionsFromShelf} from './covers';
+import {normalizeReaderFormat, type ReaderFormat, type ReaderOpenRequest} from './reader/types';
 
 export type CatalogMode = 'search' | CatalogView;
 export type ToastTheme = 'normal' | 'info' | 'success' | 'warning' | 'danger' | 'utility';
@@ -86,6 +94,12 @@ export interface AuthPayload {
   localPass: string;
   remoteUser: string;
   remotePass: string;
+}
+
+export interface ServerConnectOptions {
+  user?: string;
+  pass?: string;
+  token?: string;
 }
 
 export interface AppContextValue {
@@ -148,6 +162,7 @@ export interface AppContextValue {
   browseTorrent: (hash: string) => Promise<void>;
   settings: Settings | null;
   loadSettings: () => Promise<void>;
+  refreshSettings: () => Promise<void>;
   putSettings: (payload: Record<string, unknown>) => Promise<Settings>;
   connectionError: boolean;
   connection: 'connecting' | 'online' | 'offline' | 'remote';
@@ -169,7 +184,12 @@ export interface AppContextValue {
   toggleFavorite: (book: Book) => Promise<void>;
   rateBook: (book: Book, rating: number) => Promise<void>;
   fetchBook: (book: Book, sourceID?: number) => Promise<boolean>;
+  downloadAudioBook: (book: Book) => Promise<void>;
   openBook: (bookId: number, sourceID?: number) => Promise<void>;
+  readerRequest: ReaderOpenRequest | null;
+  openReader: (bookId: number, sourceID?: number, format?: string | null) => Promise<void>;
+  closeReader: () => void;
+  openBookExternal: (bookId: number, sourceID?: number) => Promise<void>;
   removeShelf: (item: ShelfItem) => Promise<void>;
   addMagnet: (uri: string) => Promise<boolean>;
   uploadTorrent: (file: File) => Promise<boolean>;
@@ -194,7 +214,7 @@ export interface AppContextValue {
   previewTorrentUpdate: (hash: string, file: File) => Promise<TorrentUpdatePreview>;
   applyTorrentUpdate: (hash: string, file: File, action: 'attach' | 'replace', absorbedChildren: string[], deleteAbsorbed: boolean) => Promise<TorrentUpdateApply>;
   copyPlaylist: (bookId: number, sourceID?: number) => Promise<void>;
-  openPlaylistUrl: (bookId: number, sourceID?: number) => void;
+  openPlaylistUrl: (bookId: number, sourceID?: number, startIndex?: number) => void;
   saveOfflineAudio: (bookId: number) => Promise<void>;
   deleteOfflineAudio: (bookId: number) => Promise<void>;
   openShelfFolder: () => Promise<void>;
@@ -205,7 +225,7 @@ export interface AppContextValue {
   speedtestMbps: number;
   restartServer: () => Promise<void>;
   stopServer: () => Promise<void>;
-  submitServerURL: (raw: string) => Promise<void>;
+  submitServerURL: (raw: string, options?: ServerConnectOptions) => Promise<void>;
   submitAuth: (payload: AuthPayload) => Promise<void>;
   reconnect: () => void;
   toast: (title: string, theme?: ToastTheme, autoHiding?: number) => void;
@@ -242,6 +262,24 @@ const EMPTY_CATALOG: CatalogData = {authors: [], series: [], genres: [], langs: 
 const EMPTY_CONFIRM: ConfirmState = {open: false, title: ''};
 
 let toastCounter = 0;
+
+const CLIENT_ID_KEY = 'booktorr.client.id';
+
+function getClientID(): string {
+  try {
+    let id = window.localStorage.getItem(CLIENT_ID_KEY);
+    if (!id) {
+      id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : 'client-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+      window.localStorage.setItem(CLIENT_ID_KEY, id);
+    }
+    return id;
+  } catch (err) {
+    return 'client-' + Date.now().toString(36);
+  }
+}
 
 export function AppProvider({children}: {children: React.ReactNode}) {
   const toaster = useToaster();
@@ -287,8 +325,10 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   const [speedtestResult, setSpeedtestResult] = useState('');
   const [speedtestMbps, setSpeedtestMbps] = useState(0);
   const [confirmState, setConfirmState] = useState<ConfirmState>(EMPTY_CONFIRM);
+  const [readerRequest, setReaderRequest] = useState<ReaderOpenRequest | null>(null);
 
   const confirmResolver = useRef<((value: boolean) => void) | null>(null);
+  const readerOpenSeq = useRef(0);
   const searchRef = useRef(search);
   const sectionRef = useRef(section);
   const catalogModeRef = useRef(catalogMode);
@@ -389,6 +429,17 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     }
   }, [showError]);
 
+  const refreshSettings = useCallback(async () => {
+    try {
+      const data = await api<Settings>('/api/settings');
+      setSettings(data);
+      setApiSettings(data);
+    } catch {
+      // Online mode polling: keep the last snapshot while the server is
+      // unreachable; the connection indicator handles offline state.
+    }
+  }, []);
+
   const checkForUpdates = useCallback(
     async (silent = false) => {
       setUpdateChecking(true);
@@ -460,7 +511,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     }
     setUpdateBusy(true);
     try {
-      if (isAndroid) {
+      if (isAndroid && !activeRemote()) {
         if (!updateDownload.path) throw new Error('путь к APK не получен');
         callBridge('installUpdate', updateDownload.path);
         toast('Открыт системный установщик — подтвердите обновление', 'info', 7000);
@@ -624,6 +675,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     try {
       const data = await api<{items: ShelfItem[]}>('/api/shelf');
       setShelf(data.items || []);
+      setCoverVersionsFromShelf(data.items || []);
     } catch (err) {
       showError(err);
     }
@@ -837,7 +889,12 @@ export function AppProvider({children}: {children: React.ReactNode}) {
           delete next[book.id];
           return next;
         });
-        toast('Книга скачана в библиотеку на полке', 'success');
+        toast(
+          isAudioOnly(book)
+            ? 'Аудиокнига добавлена на полку'
+            : 'Книга скачана в библиотеку на полке',
+          'success',
+        );
         await loadShelf();
         return true;
       } catch (err) {
@@ -913,7 +970,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     await api('/api/collection-fetch/' + jobId + '/cancel', {method: 'POST'});
   }, []);
 
-  const openBook = useCallback(
+  const openBookExternal = useCallback(
     async (bookId: number, sourceID?: number) => {
       const item = shelf.find((it) => it.book && it.book.id === bookId);
       const apiBridge = bridge();
@@ -938,6 +995,107 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     },
     [shelf, showError, toast],
   );
+
+  const openReader = useCallback(
+    async (bookId: number, sourceID?: number, format?: string | null) => {
+      const seq = ++readerOpenSeq.current;
+      let item = shelf.find((it) => it.book && it.book.id === bookId);
+      let book: Book | undefined = item?.book;
+      const localExt = item ? pathExtension(item.local_path) : '';
+      let resolved: ReaderFormat | null =
+        normalizeReaderFormat(format) ||
+        normalizeReaderFormat(localExt) ||
+        readerFormatFromBook(book);
+      if (!book) {
+        try {
+          const data = await api<{book?: Book; shelf?: ShelfItem}>(
+            '/api/books/' + encodeURIComponent(String(bookId)),
+          );
+          if (seq !== readerOpenSeq.current) return;
+          if (data && data.book) book = data.book;
+          if (data && data.shelf) {
+            item = data.shelf;
+            if (!book && data.shelf.book) book = data.shelf.book;
+          }
+          if (!resolved) {
+            const fetchedLocalExt = data && data.shelf ? pathExtension(data.shelf.local_path) : '';
+            resolved = normalizeReaderFormat(fetchedLocalExt) || readerFormatFromBook(book);
+          }
+        } catch (err) {
+          if (seq !== readerOpenSeq.current) return;
+          console.error(err);
+        }
+      }
+      if (seq !== readerOpenSeq.current) return;
+      if (!resolved) {
+        const label = String(format || localExt || book?.ext || '')
+          .replace(/^\./, '')
+          .toUpperCase();
+        if (label) {
+          toast(
+            'Формат ' + label + ' не поддерживается встроенной читалкой — открываем во внешней',
+            'info',
+            5000,
+          );
+        }
+        await openBookExternal(bookId, sourceID);
+        return;
+      }
+      const title = String(book?.title || book?.file_name || '').trim();
+      const author = String(book?.authors || '').trim();
+      setReaderRequest({
+        bookId,
+        sourceId: sourceID && sourceID > 0 ? sourceID : undefined,
+        format: resolved,
+        title: title || undefined,
+        author: author || undefined,
+      });
+    },
+    [openBookExternal, shelf, toast],
+  );
+
+  // Compatibility router: supported e-book formats open in the built-in reader,
+  // everything else keeps the previous external-reader behaviour.
+  const openBook = useCallback(
+    async (bookId: number, sourceID?: number) => {
+      const item = shelf.find((it) => it.book && it.book.id === bookId);
+      if (!item) {
+        await openReader(bookId, sourceID);
+        return;
+      }
+      const localExt = pathExtension(item.local_path);
+      const localFormat = normalizeReaderFormat(localExt);
+      const bookFormat = localExt ? null : readerFormatFromBook(item.book);
+      let format: ReaderFormat | null = null;
+      let effectiveSource: number | undefined = sourceID && sourceID > 0 ? sourceID : undefined;
+      if (effectiveSource) {
+        const source = (item.book.sources || []).find((src) => src.source_id === effectiveSource);
+        const sourceFormat = normalizeReaderFormat(source?.ext);
+        if (sourceFormat) format = sourceFormat;
+      }
+      if (!format) {
+        format = localFormat || bookFormat;
+        if (format && localFormat) effectiveSource = undefined;
+      }
+      if (format) {
+        await openReader(bookId, effectiveSource, format);
+        return;
+      }
+      await openBookExternal(bookId, sourceID);
+    },
+    [openBookExternal, openReader, shelf],
+  );
+
+  const closeReader = useCallback(() => {
+    readerOpenSeq.current++;
+    setReaderRequest(null);
+    // The overlay flushes the pending reading progress right after closing;
+    // refresh now and once more shortly after so the shelf shows the new percent.
+    void loadShelf();
+    window.setTimeout(() => {
+      void loadShelf();
+    }, 900);
+  }, [loadShelf]);
 
   const removeShelf = useCallback(
     async (item: ShelfItem) => {
@@ -1334,21 +1492,27 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   );
 
   const openPlaylistUrl = useCallback(
-    (bookId: number, sourceID?: number) => {
-      const qs = sourceID ? '?source_id=' + sourceID : '';
+    (bookId: number, sourceID?: number, startIndex?: number) => {
+      const params: string[] = [];
+      if (sourceID) params.push('source_id=' + sourceID);
+      if (startIndex && startIndex > 0) params.push('start=' + startIndex);
+      const qs = params.length ? '?' + params.join('&') : '';
       const url = assetURL('/api/books/' + bookId + '/playlist.m3u8' + qs);
+      const preference = audioPlayerPreference(prefs);
+      const packageName =
+        preference === AUDIO_PLAYER_BUILTIN || preference === '__ask__' ? '' : preference;
       const api = bridge();
       if (isAndroid && api && typeof api.openAudio === 'function') {
         try {
-          api.openAudio(new URL(url, window.location.origin).href, prefs.audio_player_app || '');
+          api.openAudio(new URL(url, window.location.origin).href, packageName);
           return;
         } catch (err) {
           console.error(err);
         }
       }
-      openPlaylist(url, prefs.audio_player_app || '');
+      openPlaylist(url, packageName);
     },
-    [isAndroid, openPlaylist, prefs.audio_player_app],
+    [isAndroid, openPlaylist, prefs],
   );
 
   const pollAudioStatus = useCallback(
@@ -1424,9 +1588,25 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     [confirm, showError, toast],
   );
 
+  const downloadAudioBook = useCallback(
+    async (book: Book) => {
+      // «Добавить на полку» is a separate, instant action for audiobooks; the
+      // download button also registers the card first so the offline copy is
+      // visible on My Shelf and exported to Download/BookTorr on Android.
+      if (!book.on_shelf) {
+        const added = await fetchBook(book);
+        if (!added) return;
+      }
+      await saveOfflineAudio(book.id);
+    },
+    [fetchBook, saveOfflineAudio],
+  );
+
   const openShelfFolder = useCallback(async () => {
     const apiBridge = bridge();
-    if (apiBridge && typeof apiBridge.openShelfFolder === 'function') {
+    // When the client is connected to an external host, the folder belongs to
+    // that host; only self-hosted Android opens the phone's local export folder.
+    if (!activeRemote() && apiBridge && typeof apiBridge.openShelfFolder === 'function') {
       try {
         const result = String(apiBridge.openShelfFolder() || '');
         if (result === 'EMPTY') {
@@ -1553,7 +1733,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   }, [showError, toast]);
 
   const submitServerURL = useCallback(
-    async (rawInput: string) => {
+    async (rawInput: string, options?: ServerConnectOptions) => {
       const raw = rawInput.trim().replace(/\/+$/, '');
       if (!raw) {
         toast('Укажите адрес BookTorr', 'danger');
@@ -1591,6 +1771,11 @@ export function AppProvider({children}: {children: React.ReactNode}) {
           }
         }
         toast('Переключаемся на локальный сервер', 'success');
+        if (apiBridge && typeof apiBridge.reconnect === 'function') {
+          // Android reloads the WebView only after the embedded server is ready.
+          apiBridge.reconnect();
+          return;
+        }
         const destination = url || localServerURL();
         window.setTimeout(() => {
           window.location.href = destination + '/';
@@ -1598,24 +1783,39 @@ export function AppProvider({children}: {children: React.ReactNode}) {
         return;
       }
 
-      const user = remote.user || s.remote_user || '';
-      const pass = remote.pass || s.remote_pass || '';
-      const token = remote.token || s.auth_token || '';
-      applyRemoteConfig({mode: 'remote', url, user, pass, token});
-      if (apiBridge && typeof apiBridge.setRemoteMode === 'function') {
-        apiBridge.setRemoteMode(true, url, user, pass, token);
-      }
+      const explicit = options !== undefined;
+      const user = explicit ? options.user || '' : remote.user || s.remote_user || '';
+      const pass = explicit ? options.pass || '' : remote.pass || s.remote_pass || '';
+      // Never reuse the local server's media token for a different host.
+      const token = explicit ? options.token || '' : remote.token || '';
       if (pageLocal) {
         try {
+          // Must be sent to the local server before switching remoteBase():
+          // connecting to another host turns this device into a client and
+          // automatically disables its local LAN host mode (the remote host
+          // itself stays a host for everyone else).
           await api('/api/settings', {
             method: 'PUT',
-            body: {connection_mode: 'remote', remote_url: url, remote_user: user, remote_pass: pass},
+            body: {
+              connection_mode: 'remote',
+              remote_url: url,
+              remote_user: user,
+              remote_pass: pass,
+              host_mode: false,
+            },
           });
         } catch (err) {
           console.error(err);
         }
       }
-      toast('Переключаемся на внешний сервер', 'success');
+      applyRemoteConfig({mode: 'remote', url, user, pass, token});
+      if (apiBridge && typeof apiBridge.setHostMode === 'function') {
+        callBridge('setHostMode', false);
+      }
+      if (apiBridge && typeof apiBridge.setRemoteMode === 'function') {
+        apiBridge.setRemoteMode(true, url, user, pass, token);
+      }
+      toast('Подключение к внешнему серверу; локальный хост отключён', 'success');
       if (apiBridge && nativePrefs.stop_local_on_remote) {
         window.setTimeout(() => {
           window.location.href = url + '/';
@@ -1723,12 +1923,12 @@ export function AppProvider({children}: {children: React.ReactNode}) {
       if (isAndroid) {
         callBridge('restartLocalServer');
         toast('Локальный сервер перезапускается…', 'info', 5000);
-        window.setTimeout(() => window.location.reload(), 2500);
+        window.setTimeout(() => window.location.reload(), 3500);
         return;
       }
       await api('/api/server/restart', {method: 'POST'});
       toast('Сервер перезапускается…', 'info', 5000);
-      window.setTimeout(() => window.location.reload(), 2500);
+      window.setTimeout(() => window.location.reload(), 4000);
     } catch (err) {
       showError(err);
     }
@@ -1977,6 +2177,29 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Presence heartbeat: lets the connected host show how many clients are
+  // using it and automatically drops closed clients after the server TTL.
+  useEffect(() => {
+    const id = getClientID();
+    let cancelled = false;
+    const beat = () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      void api('/api/clients/heartbeat', {method: 'POST', body: {id}}).catch(() => {});
+    };
+    const initial = window.setTimeout(beat, 1000);
+    const timer = window.setInterval(beat, 10000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') beat();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
   useEffect(() => {
     if (prefs.autoCheckUpdates === false) return;
     const last = Number(localStorage.getItem('booktorr.updateCheckedAt') || 0);
@@ -2042,6 +2265,7 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     browseTorrent,
     settings,
     loadSettings,
+    refreshSettings,
     putSettings,
     connectionError,
     connection,
@@ -2063,7 +2287,12 @@ export function AppProvider({children}: {children: React.ReactNode}) {
     toggleFavorite,
     rateBook,
     fetchBook,
+    downloadAudioBook,
     openBook,
+    readerRequest,
+    openReader,
+    closeReader,
+    openBookExternal,
     removeShelf,
     addMagnet,
     uploadTorrent,
@@ -2097,6 +2326,30 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+function pathExtension(path?: string | null): string {
+  const base = String(path || '').split(/[\\/]/).pop() || '';
+  const lower = base.toLowerCase();
+  if (lower.endsWith('.fb2.zip')) return 'fb2.zip';
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+}
+
+function readerFormatFromBook(book: Book | null | undefined, explicit?: string | null): ReaderFormat | null {
+  const direct = normalizeReaderFormat(explicit);
+  if (direct) return direct;
+  const ext = normalizeReaderFormat(book?.ext);
+  if (ext) return ext;
+  for (const file of book?.files || []) {
+    const fileExt = normalizeReaderFormat(file.ext);
+    if (fileExt) return fileExt;
+  }
+  for (const src of book?.sources || []) {
+    const srcExt = normalizeReaderFormat(src.ext);
+    if (srcExt) return srcExt;
+  }
+  return null;
 }
 
 function pluralBooks(n: number): string {

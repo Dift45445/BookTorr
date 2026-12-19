@@ -14,6 +14,14 @@ export function clampShelfCoverScale(value: unknown): number {
   return Math.min(SHELF_COVER_MAX, Math.max(SHELF_COVER_MIN, Math.round(n * 100) / 100));
 }
 
+export const AUDIO_PLAYER_BUILTIN = 'builtin';
+
+export function audioPlayerPreference(prefs: Pick<UIPrefs, 'audio_player_app'>): string {
+  const value = String(prefs.audio_player_app || '').trim();
+  if (!value || value === AUDIO_PLAYER_BUILTIN) return AUDIO_PLAYER_BUILTIN;
+  return value;
+}
+
 export interface UIPrefs {
   theme: string;
   covers: boolean;
@@ -22,6 +30,7 @@ export interface UIPrefs {
   book_reader_app: string;
   audio_player_app: string;
   internal_notifications: boolean;
+  audioProgressFill: boolean;
   catalogView: BooksView;
   shelfView: BooksView;
   shelfCoverScale: number;
@@ -35,8 +44,9 @@ export const DEFAULT_UI: UIPrefs = {
   torrentsAlpha: false,
   stopLocal: false,
   book_reader_app: '',
-  audio_player_app: '',
+  audio_player_app: AUDIO_PLAYER_BUILTIN,
   internal_notifications: true,
+  audioProgressFill: true,
   catalogView: 'grid',
   shelfView: 'grid',
   shelfCoverScale: 1,

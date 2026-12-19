@@ -42,6 +42,8 @@ public class BookTorrService extends Service {
     public static final String KEY_REMOTE_URL = "remote_url";
     /** Keep the embedded server alive when the app is in the background. */
     public static final String KEY_BACKGROUND_SERVER = "background_server";
+    /** Expose the embedded server to other devices on the LAN (off by default). */
+    public static final String KEY_HOST_MODE = "host_mode";
 
     private static volatile boolean running = false;
 
@@ -79,6 +81,21 @@ public class BookTorrService extends Service {
         // Existing installs that explicitly enabled boot auto-start keep the
         // old background behaviour after the upgrade; fresh installs stay off.
         return prefs.getBoolean(KEY_AUTO_START, false);
+    }
+
+    /**
+     * Fresh installs start as LAN hosts so nearby devices discover each other.
+     * Existing installs already configured as remote clients stay clients.
+     * Connecting to another BookTorr host clears this preference automatically.
+     */
+    public static boolean isHostModeEnabled(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (prefs.contains(KEY_HOST_MODE)) {
+            return prefs.getBoolean(KEY_HOST_MODE, false);
+        }
+        boolean remote = prefs.getBoolean(KEY_REMOTE_MODE, false);
+        String remoteUrl = prefs.getString(KEY_REMOTE_URL, "");
+        return !(remote && remoteUrl != null && !remoteUrl.isEmpty());
     }
 
     /** Whether the local server should run at all in the current connection mode. */
@@ -322,10 +339,11 @@ public class BookTorrService extends Service {
             Log.w(TAG, "cannot create cache directory");
         }
         File executable = new File(getApplicationInfo().nativeLibraryDir, "libbooktorr.so");
+        String listenAddr = isHostModeEnabled(this) ? "0.0.0.0:8090" : "127.0.0.1:8090";
         try {
             ProcessBuilder builder = new ProcessBuilder(
                     executable.getAbsolutePath(),
-                    "-addr", "127.0.0.1:8090",
+                    "-addr", listenAddr,
                     "-open-browser=false",
                     "-upload-limit", String.valueOf(UPLOAD_LIMIT_KB),
                     "-dir", dataDir.getAbsolutePath(),
@@ -335,6 +353,12 @@ public class BookTorrService extends Service {
             // Skip the classic-storage re-exec on Android: the process is
             // already started with the environment the torrent library needs.
             builder.environment().put("TORRENT_STORAGE_DEFAULT_FILE_IO", "classic");
+            // Android hostname is usually "localhost"; advertise the device model
+            // in LAN discovery instead.
+            String deviceName = deviceDisplayName();
+            if (!deviceName.isEmpty()) {
+                builder.environment().put("BOOKTORR_DEVICE_NAME", deviceName);
+            }
             process = builder.start();
             Thread reader = new Thread(() -> {
                 try (BufferedReader input = new BufferedReader(
@@ -353,6 +377,17 @@ public class BookTorrService extends Service {
         } catch (Exception err) {
             Log.e(TAG, "cannot start server", err);
         }
+    }
+
+    private static String deviceDisplayName() {
+        String model = Build.MODEL == null ? "" : Build.MODEL.trim();
+        String manufacturer = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.trim();
+        if (model.isEmpty()) return manufacturer;
+        if (manufacturer.isEmpty() || model.toLowerCase(java.util.Locale.ROOT)
+                .startsWith(manufacturer.toLowerCase(java.util.Locale.ROOT))) {
+            return model;
+        }
+        return manufacturer + " " + model;
     }
 
     private void stopServer() {

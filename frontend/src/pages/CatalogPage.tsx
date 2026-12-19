@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   Button,
   Card,
@@ -26,10 +26,12 @@ import {
   TrashBin,
 } from '@gravity-ui/icons';
 import {useApp, blankSearch} from '../app-context';
+import {api, errorMessage} from '../api';
 import {useIsMobile} from '../hooks';
-import type {Book, Collection, SearchState} from '../types';
-import type {BooksView} from '../prefs';
+import type {Book, Collection, SearchState, ShelfItem} from '../types';
+import {clampShelfCoverScale, type BooksView} from '../prefs';
 import {BookCard} from '../components/BookCard';
+import {CatalogBookDialog} from '../components/CatalogBookDialog';
 import {CollectionDialog} from '../components/CollectionDialog';
 import {CollectionSpotlight} from '../components/CollectionSpotlight';
 import {EmptyState, ErrorNote, PageHead} from '../components/ui';
@@ -225,6 +227,9 @@ export function CatalogPage() {
   const [yearInput, setYearInput] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [activeCollection, setActiveCollection] = useState<Collection | null>(null);
+  const [detailsBook, setDetailsBook] = useState<Book | null>(null);
+  const [detailsCoverRect, setDetailsCoverRect] = useState<DOMRect | null>(null);
+  const [seriesCollection, setSeriesCollection] = useState<Collection | null>(null);
 
   const activeFilterCount = [
     search.author,
@@ -565,7 +570,48 @@ export function CatalogPage() {
     );
   };
 
+  const openDetails = useCallback(
+    (book: Book, _item?: ShelfItem, coverRect?: DOMRect | null) => {
+      setDetailsBook(book);
+      setDetailsCoverRect(coverRect || null);
+    },
+    [],
+  );
+
+  const openSeries = useCallback(
+    async (seriesName: string) => {
+      try {
+        const collection = await api<Collection>(
+          '/api/series?name=' + encodeURIComponent(seriesName),
+        );
+        setDetailsBook(null);
+        setDetailsCoverRect(null);
+        setSeriesCollection(collection);
+      } catch (err) {
+        const message = errorMessage(err);
+        toast(
+          /not found/i.test(message) ? 'Цикл не найден в каталоге' : message,
+          'danger',
+          6000,
+        );
+      }
+    },
+    [toast],
+  );
+
+  const liveDetailsBook = detailsBook
+    ? searchData?.books.find((book) => book.id === detailsBook.id) ||
+      favorites.find((book) => book.id === detailsBook.id) ||
+      detailsBook
+    : null;
+
   const fieldSize = isMobile ? 'l' : 'm';
+  const coverScale = clampShelfCoverScale(prefs.shelfCoverScale);
+  const catalogStyle = {'--bt-cover-scale': String(coverScale)} as React.CSSProperties;
+  const skeletonWidth =
+    (isMobile ? (prefs.catalogView === 'list' ? 80 : 56) : 90) * coverScale;
+  const skeletonHeight =
+    (isMobile ? (prefs.catalogView === 'list' ? 120 : 84) : 135) * coverScale;
   const catalogFacetLabel =
     catalogTab === 'genres' ? 'жанрам' : catalogTab === 'authors' ? 'авторам' : 'сериям';
   const filterPanel = (
@@ -1016,18 +1062,28 @@ export function CatalogPage() {
           <ErrorNote text={searchError} />
 
           {searchLoading && !searchData ? (
-            <div className="bt-book-grid" aria-busy="true" aria-label="Загружаем книги">
-              {Array.from({length: 6}).map((_, index) => (
-                <Card key={index} view="raised" className="bt-book-card bt-book-card--skeleton">
-                  <Skeleton variant="rect" width={72} height={108} />
-                  <div className="bt-book-main">
-                    <Skeleton variant="text" width="82%" />
-                    <Skeleton variant="text" width="55%" />
-                    <Skeleton variant="text" width="70%" />
-                    <Skeleton variant="text" width="42%" />
-                  </div>
-                </Card>
-              ))}
+            <div className="bt-catalog-books" style={catalogStyle}>
+              <div
+                className={
+                  prefs.catalogView === 'list'
+                    ? 'bt-book-grid bt-book-grid--list'
+                    : 'bt-book-grid'
+                }
+                aria-busy="true"
+                aria-label="Загружаем книги"
+              >
+                {Array.from({length: 6}).map((_, index) => (
+                  <Card key={index} view="raised" className="bt-book-card bt-book-card--skeleton">
+                    <Skeleton variant="rect" width={skeletonWidth} height={skeletonHeight} />
+                    <div className="bt-book-main">
+                      <Skeleton variant="text" width="82%" />
+                      <Skeleton variant="text" width="55%" />
+                      <Skeleton variant="text" width="70%" />
+                      <Skeleton variant="text" width="42%" />
+                    </div>
+                  </Card>
+                ))}
+              </div>
             </div>
           ) : null}
 
@@ -1075,17 +1131,24 @@ export function CatalogPage() {
 
           {searchData && searchData.books.length ? (
             <>
-              <div
-                className={
-                  (prefs.catalogView === 'list'
-                    ? 'bt-book-grid bt-book-grid--list'
-                    : 'bt-book-grid') + (searchLoading ? ' bt-book-grid--stale' : '')
-                }
-                aria-busy={searchLoading}
-              >
-                {searchData.books.map((book) => (
-                  <BookCard key={book.id} book={book} searchQuery={search.q} />
-                ))}
+              <div className="bt-catalog-books" style={catalogStyle}>
+                <div
+                  className={
+                    (prefs.catalogView === 'list'
+                      ? 'bt-book-grid bt-book-grid--list'
+                      : 'bt-book-grid') + (searchLoading ? ' bt-book-grid--stale' : '')
+                  }
+                  aria-busy={searchLoading}
+                >
+                  {searchData.books.map((book) => (
+                    <BookCard
+                      key={book.id}
+                      book={book}
+                      searchQuery={search.q}
+                      onOpenDetails={openDetails}
+                    />
+                  ))}
+                </div>
               </div>
               <div className="bt-pagination">
                 <Pagination
@@ -1134,11 +1197,32 @@ export function CatalogPage() {
         />
       </Dialog>
 
+      <CatalogBookDialog
+        book={liveDetailsBook}
+        open={Boolean(liveDetailsBook)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDetailsBook(null);
+            setDetailsCoverRect(null);
+          }
+        }}
+        coverRect={detailsCoverRect}
+        onOpenSeries={openSeries}
+      />
+
       <CollectionDialog
         collection={activeCollection}
         open={Boolean(activeCollection)}
         onOpenChange={(open) => {
           if (!open) setActiveCollection(null);
+        }}
+      />
+
+      <CollectionDialog
+        collection={seriesCollection}
+        open={Boolean(seriesCollection)}
+        onOpenChange={(open) => {
+          if (!open) setSeriesCollection(null);
         }}
       />
     </div>

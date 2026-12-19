@@ -53,6 +53,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private ProgressBar progress;
     private SharedPreferences prefs;
+    private AudioSessionController audioSessionController;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean pageLoaded = false;
     private ValueCallback<Uri[]> filePathCallback;
@@ -92,6 +93,10 @@ public class MainActivity extends Activity {
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        // The built-in audiobook player starts the next chapter automatically
+        // (and resumes after async metadata loading), so WebView must not
+        // require a fresh user gesture for each play() call.
+        settings.setMediaPlaybackRequiresUserGesture(false);
         webView.clearCache(true);
         settings.setUserAgentString(userAgentWithEInk(settings.getUserAgentString()));
 
@@ -155,6 +160,7 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+        audioSessionController = new AudioSessionController(this, this::dispatchAudioCommand);
         webView.addJavascriptInterface(new BookTorrBridge(this, SERVER_URL), "BookTorr");
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -205,9 +211,38 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Called by BookTorrBridge.updateAudioSession from the web player. */
+    public void updateAudioSession(String title, String artist, String chapter,
+                                   boolean playing, boolean active, long positionMs,
+                                   long durationMs, float speed, boolean hasPrevious,
+                                   boolean hasNext) {
+        if (audioSessionController != null) {
+            audioSessionController.update(title, artist, chapter, playing, active,
+                    positionMs, durationMs, speed, hasPrevious, hasNext);
+        }
+    }
+
+    private void dispatchAudioCommand(String command) {
+        runOnUiThread(() -> {
+            if (webView == null) return;
+            try {
+                String quoted = org.json.JSONObject.quote(command == null ? "" : command);
+                webView.evaluateJavascript(
+                        "window.__btAudioCommand && window.__btAudioCommand(" + quoted + ")", null);
+            } catch (Exception err) {
+                Log.w(TAG, "cannot dispatch audio command", err);
+            }
+        });
+    }
+
     @Override
     protected void onStop() {
         super.onStop();
+        if (audioSessionController != null && audioSessionController.isActive()) {
+            // Built-in audiobook player is active: keep the WebView timers and
+            // local server alive so playback continues in the background.
+            return;
+        }
         if (webView != null) {
             webView.onPause();
             webView.pauseTimers();
@@ -561,6 +596,10 @@ public class MainActivity extends Activity {
         if (filePathCallback != null) {
             filePathCallback.onReceiveValue(null);
             filePathCallback = null;
+        }
+        if (audioSessionController != null) {
+            audioSessionController.release();
+            audioSessionController = null;
         }
         if (webView != null) {
             webView.removeJavascriptInterface("BookTorr");

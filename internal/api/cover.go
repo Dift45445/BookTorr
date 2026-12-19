@@ -61,21 +61,66 @@ func coverSetNegative(bookID int64) {
 	coverNegativeMu.Unlock()
 }
 
-// coverCachePath returns the on-disk cover cache location for a book.
-func (s *Server) coverCachePath(bookID int64) string {
-	return filepath.Join(s.DataDir, coverCacheDir, fmt.Sprintf("%d.img", bookID))
+func coverClearNegative(bookID int64) {
+	coverNegativeMu.Lock()
+	delete(coverNegative, bookID)
+	coverNegativeMu.Unlock()
 }
 
-// writeCoverCache stores an extracted cover on disk for later direct hits.
+// coverCachePath returns the on-disk cover location for a book.
+func (s *Server) coverCachePath(bookID int64) string {
+	return filepath.Join(s.coversDir(), fmt.Sprintf("%d.img", bookID))
+}
+
+// coverVersion returns the modification timestamp of the cover file so clients
+// can bust browser caches after a new cover is uploaded.
+func (s *Server) coverVersion(bookID int64) int64 {
+	if info, err := os.Stat(s.coverCachePath(bookID)); err == nil && !info.IsDir() {
+		return info.ModTime().UnixMilli()
+	}
+	return 0
+}
+
+// writeCoverCache stores an extracted or uploaded cover on disk for later
+// direct hits.
 func (s *Server) writeCoverCache(bookID int64, data []byte) {
-	if len(data) == 0 || s.DataDir == "" {
+	if len(data) == 0 {
 		return
 	}
-	dir := filepath.Join(s.DataDir, coverCacheDir)
+	dir := s.coversDir()
+	if dir == "" {
+		return
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}
 	_ = os.WriteFile(s.coverCachePath(bookID), data, 0o644)
+}
+
+func writeCoverCacheAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".cover-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
 }
 
 // storeShelfCover writes an extracted cover back to the shelf row and the disk
@@ -315,8 +360,8 @@ func (s *Server) resolveCover(bookID int64) ([]byte, error) {
 		// cover forever: retry the local file once per negative-cache window.
 		if item.LocalPath != "" {
 			localPath := item.LocalPath
-			if !filepath.IsAbs(localPath) && s.Shelf.BooksDir != "" {
-				localPath = filepath.Join(s.Shelf.BooksDir, localPath)
+			if !filepath.IsAbs(localPath) {
+				localPath = filepath.Join(s.booksDir(), localPath)
 			}
 			if data, err := extractCoverFromFile(localPath, item.Book.Ext); err == nil && len(data) > 0 {
 				s.storeShelfCover(bookID, data)
@@ -331,7 +376,7 @@ func (s *Server) resolveCover(bookID int64) ([]byte, error) {
 		}
 	}
 
-	audioDir := filepath.Join(s.Shelf.BooksDir, fmt.Sprintf("audio_%d", bookID))
+	audioDir := s.audioDir(bookID)
 	if data, err := extractCoverFromAudioDir(audioDir); err == nil && len(data) > 0 {
 		s.storeShelfCover(bookID, data)
 		if item, err := s.DB.GetShelfItemByBookID(bookID); err == nil && item.ID != 0 {
@@ -459,8 +504,8 @@ func (s *Server) shelfCoverStep(bookID int64) {
 	retry := false
 	if item.LocalPath != "" {
 		localPath := item.LocalPath
-		if !filepath.IsAbs(localPath) && s.Shelf.BooksDir != "" {
-			localPath = filepath.Join(s.Shelf.BooksDir, localPath)
+		if !filepath.IsAbs(localPath) {
+			localPath = filepath.Join(s.booksDir(), localPath)
 		}
 		if d, err := extractCoverFromFile(localPath, item.Book.Ext); err == nil && len(d) > 0 {
 			data = d
@@ -601,6 +646,89 @@ func (s *Server) handleBookCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.serveBookCover(w, r, id)
+}
+
+// handleUploadBookCover accepts a user-provided cover image for a shelf book
+// (text books and audiobooks alike), stores it in the covers directory and
+// updates the shelf row so the cover is used everywhere.
+func (s *Server) handleUploadBookCover(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	item, err := s.DB.GetShelfItemByBookID(id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "book is not on shelf")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if item == nil || item.ID == 0 {
+		writeError(w, http.StatusNotFound, "book is not on shelf")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadCoverSize+2<<20)
+	var data []byte
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+		if err := r.ParseMultipartForm(maxUploadCoverSize + 1<<20); err != nil {
+			writeError(w, http.StatusBadRequest, "не удалось прочитать файл обложки")
+			return
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
+		file, _, err := r.FormFile("cover")
+		if err != nil {
+			file, _, err = r.FormFile("file")
+		}
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "файл обложки не выбран")
+			return
+		}
+		data, err = io.ReadAll(io.LimitReader(file, maxUploadCoverSize+1))
+		_ = file.Close()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "не удалось прочитать файл обложки")
+			return
+		}
+	} else {
+		data, err = io.ReadAll(io.LimitReader(r.Body, maxUploadCoverSize+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "не удалось прочитать файл обложки")
+			return
+		}
+	}
+	if len(data) == 0 {
+		writeError(w, http.StatusBadRequest, "файл обложки пуст")
+		return
+	}
+	if len(data) > maxUploadCoverSize {
+		writeError(w, http.StatusRequestEntityTooLarge, "обложка больше 10 МБ")
+		return
+	}
+	if !isCoverImage(data) {
+		writeError(w, http.StatusBadRequest, "обложка должна быть изображением JPEG, PNG или WebP")
+		return
+	}
+	path := s.coverCachePath(id)
+	if err := writeCoverCacheAtomic(path, data); err != nil {
+		writeError(w, http.StatusInternalServerError, "не удалось сохранить обложку: "+err.Error())
+		return
+	}
+	if err := s.DB.SetShelfCover(item.ID, data); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	coverClearNegative(id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"book_id":       id,
+		"cover_version": s.coverVersion(id),
+	})
 }
 
 func (s *Server) handleShelfCover(w http.ResponseWriter, r *http.Request) {

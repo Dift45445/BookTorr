@@ -10,15 +10,21 @@ import {
   Text,
 } from '@gravity-ui/uikit';
 import {
+  ArrowDownToLine,
+  ArrowUpRightFromSquare,
+  Bookmark,
   Heart,
   HeartFill,
   MusicNote,
+  Play,
   Star,
   StarFill,
   TrashBin,
 } from '@gravity-ui/icons';
+import {normalizeReaderFormat} from '../reader/types';
 import {assetURL} from '../api';
 import {BookCover, bookCoverURL} from '../components/BookCover';
+import {useAudioPlayer} from '../audio/AudioPlayerContext';
 import {useApp} from '../app-context';
 import type {Book, ShelfItem} from '../types';
 import {
@@ -74,7 +80,7 @@ export function BookCard({
 }: {
   book: Book;
   shelfItem?: ShelfItem;
-  onOpenDetails?: (item: ShelfItem, coverRect?: DOMRect | null) => void;
+  onOpenDetails?: (book: Book, shelfItem?: ShelfItem, coverRect?: DOMRect | null) => void;
   sortMode?: boolean;
   sortSelected?: boolean;
   onSortTap?: (item: ShelfItem) => void;
@@ -88,15 +94,17 @@ export function BookCard({
     toggleFavorite,
     rateBook,
     fetchBook,
-    openBook,
+    downloadAudioBook,
+    openReader,
+    openBookExternal,
     openCatalogItem,
-    openPlaylistUrl,
     copyPlaylist,
     saveOfflineAudio,
     deleteOfflineAudio,
     removeShelf,
     shelf,
   } = useApp();
+  const {playBook, book: playingBook, playing: isPlayerPlaying} = useAudioPlayer();
   const coverRef = useRef<HTMLDivElement>(null);
   const job = fetchJobs[book.id];
   const audio = hasAudio(book);
@@ -106,12 +114,15 @@ export function BookCard({
   const downloadFormats = formats.filter((f) => !isAudioExt(f));
   const files = book.files || [];
   const tracks = book.tracks || [];
+  const isCurrentPlaying = playingBook?.id === book.id && isPlayerPlaying;
   const item = shelfItem || shelf.find((it) => it.book && it.book.id === book.id);
   const liveAudio = audioStatuses[book.id];
   const audioStatus = liveAudio ? liveAudio.status : item?.audio_status || 'absent';
   const audioProgress = liveAudio ? liveAudio.progress : item?.audio_progress || 0;
   const audioDone = liveAudio ? liveAudio.done_bytes : item?.audio_done_bytes || 0;
   const audioTotal = liveAudio ? liveAudio.total_bytes : item?.audio_total_bytes || 0;
+  const audioBusy = audioStatus === 'downloading' || audioStatus === 'queued';
+  const audioDownloadLabel = audioOnly ? 'Скачать' : 'Скачать аудио';
   const authors = authorNames(book.authors);
   const codes = genreCodes(book.genre).slice(0, 2);
   const hasFB2 = ext === 'fb2' || files.some((f) => String(f.ext || '').toLowerCase() === 'fb2');
@@ -154,7 +165,33 @@ export function BookCard({
   const pickedExt = selectedFormat && !selectedIsAudio ? selectedFormat : '';
   const labelExt = pickedExt || textExt;
   const downloadLabel = labelExt ? 'Скачать ' + labelExt.toUpperCase() : 'Скачать';
-  const coverURL = book.on_shelf || shelfItem ? bookCoverURL(book.id) : '';
+  const coverURL = book.on_shelf || shelfItem || item ? bookCoverURL(book.id) : '';
+  const localReaderFormat = normalizeReaderFormat(shelfLocalExt);
+  const bookReaderFormat =
+    normalizeReaderFormat(labelExt) ||
+    normalizeReaderFormat(textExt) ||
+    normalizeReaderFormat(ext) ||
+    downloadFormats.map((f) => normalizeReaderFormat(f)).find((f) => f !== null) ||
+    null;
+  // A shelf item is opened from its real local file, so prefer the local extension.
+  const shelfReaderFormat = localReaderFormat || bookReaderFormat;
+  const readerFormat = shelfItem ? shelfReaderFormat : bookReaderFormat;
+  const canRead = Boolean(readerFormat);
+  const openBuiltInReader = () => {
+    if (shelfItem) {
+      if (shelfReaderFormat) {
+        void openReader(book.id, localReaderFormat ? undefined : actionSource, shelfReaderFormat);
+      } else {
+        void openBookExternal(book.id);
+      }
+      return;
+    }
+    if (bookReaderFormat) {
+      void openReader(book.id, actionSource, bookReaderFormat);
+    } else {
+      void openBookExternal(book.id, actionSource);
+    }
+  };
 
   const audioLabel = useMemo(() => {
     if (!audio) return '';
@@ -246,18 +283,21 @@ export function BookCard({
   }
 
   const annotationText =
-    searchQuery && shelfItem?.search_snippet ? shelfItem.search_snippet : shelfItem?.annotation;
+    searchQuery && item?.search_snippet ? item.search_snippet : item?.annotation;
+  const clickable = Boolean(onOpenDetails);
   const openDetails = (event: React.MouseEvent) => {
-    if (!shelfItem || !onOpenDetails) return;
+    if (!onOpenDetails) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('button,a,input,select,textarea,label,[role="button"]')) return;
-    onOpenDetails(shelfItem, coverRef.current?.getBoundingClientRect() || null);
+    onOpenDetails(book, item, coverRef.current?.getBoundingClientRect() || null);
   };
 
   return (
     <div
       className={
-        'bt-book-card-shell' + (shelfItem && onOpenDetails ? ' bt-book-card-shell--clickable' : '')
+        'bt-book-card-shell' +
+        (clickable ? ' bt-book-card-shell--clickable' : '') +
+        (audio ? ' bt-book-card-shell--audio' : '')
       }
       onClick={openDetails}
     >
@@ -265,7 +305,11 @@ export function BookCard({
       type="container"
       view="raised"
       size="m"
-      className={'bt-book-card' + (shelfItem && onOpenDetails ? ' bt-book-card--clickable' : '')}
+      className={
+        'bt-book-card' +
+        (clickable ? ' bt-book-card--clickable' : '') +
+        (audio ? ' bt-book-card--audio' : '')
+      }
     >
       <div className="bt-book-cover-wrap" ref={coverRef}>
         <BookCover src={coverURL} size="card" show={prefs.covers !== false} />
@@ -315,7 +359,7 @@ export function BookCard({
         </div>
 
         <div className="bt-book-labels">
-          {formats.length > 0 ? (
+          {bookFormatBadge(book) ? (
             <Label size="xs" theme="normal">
               {bookFormatBadge(book)}
             </Label>
@@ -348,7 +392,7 @@ export function BookCard({
             as="p"
             color="secondary"
             className={
-              searchQuery && shelfItem?.search_snippet
+              searchQuery && item?.search_snippet
                 ? 'bt-book-annotation bt-book-annotation--snippet'
                 : 'bt-book-annotation'
             }
@@ -357,7 +401,7 @@ export function BookCard({
           </Text>
         ) : null}
 
-        {shelfItem && audio && audioStatus !== 'absent' ? (
+        {(shelfItem || item || book.on_shelf) && audio && audioStatus !== 'absent' ? (
           <div className="bt-book-offline">
             <div className="bt-book-offline-head">
               <Text
@@ -372,16 +416,16 @@ export function BookCard({
                 </Text>
               ) : null}
             </div>
-            {audioStatus === 'downloading' || audioStatus === 'queued' ? (
+            {audioBusy ? (
               <Progress value={Math.round(audioProgress * 100)} theme="success" size="s" />
             ) : null}
             <div className="bt-book-offline-actions">
-              {audioStatus !== 'ready' && audioStatus !== 'downloading' && audioStatus !== 'queued' ? (
-                <Button view="flat" size="xs" onClick={() => void saveOfflineAudio(book.id)}>
-                  Сохранить офлайн
+              {audioStatus === 'error' ? (
+                <Button view="flat" size="xs" onClick={() => void downloadAudioBook(book)}>
+                  Повторить
                 </Button>
               ) : null}
-              {audioStatus === 'ready' || audioStatus === 'downloading' || audioStatus === 'queued' ? (
+              {audioStatus === 'ready' || audioBusy ? (
                 <Button view="flat" size="xs" onClick={() => void deleteOfflineAudio(book.id)}>
                   Удалить копию
                 </Button>
@@ -431,8 +475,26 @@ export function BookCard({
           <div className="bt-book-actions-primary">
             {shelfItem ? (
               <>
-                {!audioOnly && textExt ? (
-                  <Button view="action" size="s" onClick={() => void openBook(book.id)}>
+                {!audioOnly && textExt && canRead ? (
+                  <>
+                    <Button view="action" size="s" onClick={openBuiltInReader}>
+                      Читать
+                    </Button>
+                    <Button
+                      view="flat"
+                      size="s"
+                      className="bt-book-external"
+                      onClick={() => void openBookExternal(book.id)}
+                      title="Открыть во внешней читалке"
+                      aria-label="Открыть во внешней читалке"
+                    >
+                      <Button.Icon>
+                        <ArrowUpRightFromSquare />
+                      </Button.Icon>
+                    </Button>
+                  </>
+                ) : !audioOnly && textExt ? (
+                  <Button view="action" size="s" onClick={() => void openBookExternal(book.id)}>
                     Открыть
                   </Button>
                 ) : null}
@@ -448,33 +510,55 @@ export function BookCard({
                   </Button>
                 ) : null}
                 {audio ? (
-                  <Button view="outlined" size="s" onClick={() => openPlaylistUrl(book.id, audioSource)}>
+                  <Button
+                    view="outlined"
+                    size="s"
+                    onClick={() => playBook(book)}
+                    aria-pressed={isCurrentPlaying}
+                  >
                     <Button.Icon>
                       <MusicNote />
                     </Button.Icon>
-                    Слушать
+                    {isCurrentPlaying ? 'Воспроизводится' : 'Слушать'}
+                  </Button>
+                ) : null}
+                {audio && audioStatus !== 'ready' ? (
+                  <Button
+                    view="outlined"
+                    size="s"
+                    loading={audioBusy}
+                    disabled={audioBusy}
+                    onClick={() => void downloadAudioBook(book)}
+                  >
+                    <Button.Icon>
+                      <ArrowDownToLine />
+                    </Button.Icon>
+                    {audioStatus === 'error' ? 'Повторить' : audioDownloadLabel}
                   </Button>
                 ) : null}
               </>
-            ) : (
+            ) : book.on_shelf ? (
               <>
-                {textExt ? (
-                  job ? (
-                    <Button view="action" size="s" loading disabled>
-                      {job.pct > 0 ? job.pct + '%' : job.status === 'extracting' ? 'Извлекаем…' : 'Скачиваем…'}
+                {!audioOnly && textExt && canRead ? (
+                  <>
+                    <Button view="action" size="s" onClick={openBuiltInReader}>
+                      Читать
                     </Button>
-                  ) : book.on_shelf ? (
-                    <Button view="action" size="s" href={download}>
-                      {downloadLabel}
+                    <Button
+                      view="flat"
+                      size="s"
+                      className="bt-book-external"
+                      onClick={() => void openBookExternal(book.id, actionSource)}
+                      title="Открыть во внешней читалке"
+                      aria-label="Открыть во внешней читалке"
+                    >
+                      <Button.Icon>
+                        <ArrowUpRightFromSquare />
+                      </Button.Icon>
                     </Button>
-                  ) : (
-                    <Button view="action" size="s" onClick={() => void fetchBook(book, selectedSource)}>
-                      {downloadLabel}
-                    </Button>
-                  )
-                ) : null}
-                {textExt && book.on_shelf ? (
-                  <Button view="outlined" size="s" onClick={() => void openBook(book.id, actionSource)}>
+                  </>
+                ) : !audioOnly && textExt ? (
+                  <Button view="action" size="s" onClick={() => void openBookExternal(book.id, actionSource)}>
                     Открыть
                   </Button>
                 ) : null}
@@ -486,18 +570,106 @@ export function BookCard({
                     href={assetURL('/api/books/' + book.id + '/download?format=epub&source_id=' + sourceIDFor('fb2'))}
                     title="Скачать и конвертировать FB2 в EPUB"
                   >
-                    В EPUB
+                    EPUB
                   </Button>
                 ) : null}
                 {audio ? (
-                  <Button view="outlined" size="s" onClick={() => openPlaylistUrl(book.id, audioSource)}>
+                  <Button
+                    view="outlined"
+                    size="s"
+                    onClick={() => playBook(book)}
+                    aria-pressed={isCurrentPlaying}
+                  >
                     <Button.Icon>
                       <MusicNote />
                     </Button.Icon>
-                    Слушать
+                    {isCurrentPlaying ? 'Воспроизводится' : 'Слушать'}
                   </Button>
                 ) : null}
-                {isDownloadOnly ? (
+                {audio && audioStatus !== 'ready' ? (
+                  <Button
+                    view="outlined"
+                    size="s"
+                    loading={audioBusy}
+                    disabled={audioBusy}
+                    onClick={() => void downloadAudioBook(book)}
+                  >
+                    <Button.Icon>
+                      <ArrowDownToLine />
+                    </Button.Icon>
+                    {audioStatus === 'error' ? 'Повторить' : audioDownloadLabel}
+                  </Button>
+                ) : null}
+                {isDownloadOnly && !canRead ? (
+                  <div className="bt-book-note" role="note">
+                    Формат {textExt.toUpperCase()} только для скачивания или открытия во внешнем приложении.
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <>
+                {audioOnly ? (
+                  <>
+                    <Button
+                      view="action"
+                      size="s"
+                      loading={Boolean(job)}
+                      onClick={() => void fetchBook(book)}
+                    >
+                      <Button.Icon>
+                        <Bookmark />
+                      </Button.Icon>
+                      Добавить на полку
+                    </Button>
+                    <Button
+                      view="outlined"
+                      size="s"
+                      loading={audioBusy}
+                      disabled={audioBusy}
+                      onClick={() => void downloadAudioBook(book)}
+                    >
+                      <Button.Icon>
+                        <ArrowDownToLine />
+                      </Button.Icon>
+                      Скачать
+                    </Button>
+                  </>
+                ) : textExt ? (
+                  job ? (
+                    <Button view="action" size="s" loading disabled>
+                      {job.pct > 0 ? job.pct + '%' : job.status === 'extracting' ? 'Извлекаем…' : 'Скачиваем…'}
+                    </Button>
+                  ) : (
+                    <Button view="action" size="s" onClick={() => void fetchBook(book, selectedSource)}>
+                      {downloadLabel}
+                    </Button>
+                  )
+                ) : null}
+                {hasFB2 ? (
+                  <Button
+                    view="outlined"
+                    size="s"
+                    className="bt-book-epub"
+                    href={assetURL('/api/books/' + book.id + '/download?format=epub&source_id=' + sourceIDFor('fb2'))}
+                    title="Скачать и конвертировать FB2 в EPUB"
+                  >
+                    EPUB
+                  </Button>
+                ) : null}
+                {audio ? (
+                  <Button
+                    view="outlined"
+                    size="s"
+                    onClick={() => playBook(book)}
+                    aria-pressed={isCurrentPlaying}
+                  >
+                    <Button.Icon>
+                      <MusicNote />
+                    </Button.Icon>
+                    {isCurrentPlaying ? 'Воспроизводится' : 'Слушать'}
+                  </Button>
+                ) : null}
+                {isDownloadOnly && !canRead ? (
                   <div className="bt-book-note" role="note">
                     Формат {textExt.toUpperCase()} только для скачивания или открытия во внешнем приложении.
                   </div>
@@ -536,6 +708,19 @@ export function BookCard({
                   <TrashBin />
                 </Button.Icon>
               </Button>
+            ) : book.on_shelf && textExt ? (
+              <Button
+                view="flat"
+                size="s"
+                className="bt-book-download-extra"
+                href={download}
+                title={downloadLabel}
+                aria-label={downloadLabel}
+              >
+                <Button.Icon>
+                  <ArrowDownToLine />
+                </Button.Icon>
+              </Button>
             ) : null}
           </div>
         </div>
@@ -560,31 +745,24 @@ export function BookCard({
             summary={'Список глав (' + tracks.length + ')'}
           >
             <div className="bt-track-list">
-              {tracks.map((track) => {
-                const trackQS = audioSource > 0 ? '?source_id=' + audioSource : '';
-                return (
-                  <div className="bt-track-row" key={track.index}>
-                    <Button
-                      view="flat"
-                      size="s"
-                      href={assetURL(
-                        '/api/books/' +
-                          book.id +
-                          '/audio/' +
-                          track.index +
-                          '/stream.' +
-                          String(track.ext || 'mp3') +
-                          trackQS,
-                      )}
-                    >
-                      {track.index + 1}. {track.title || track.file_name || 'Глава'}
-                    </Button>
-                    <Text color="secondary" className="bt-track-size">
-                      {fmtBytes(track.size || 0)}
-                    </Text>
-                  </div>
-                );
-              })}
+              {tracks.map((track) => (
+                <div className="bt-track-row" key={track.index}>
+                  <Button
+                    view="flat"
+                    size="s"
+                    onClick={() => playBook(book, track.index)}
+                    title={'Слушать с главы ' + (track.index + 1)}
+                  >
+                    <Button.Icon>
+                      <Play width={13} height={13} />
+                    </Button.Icon>
+                    {track.index + 1}. {track.title || track.file_name || 'Глава'}
+                  </Button>
+                  <Text color="secondary" className="bt-track-size">
+                    {fmtBytes(track.size || 0)}
+                  </Text>
+                </div>
+              ))}
             </div>
           </Disclosure>
         ) : null}

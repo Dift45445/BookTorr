@@ -23,6 +23,7 @@ import (
 
 	"booktorr/internal/api"
 	"booktorr/internal/db"
+	"booktorr/internal/discovery"
 	"booktorr/internal/events"
 	"booktorr/internal/extractor"
 	"booktorr/internal/mcp"
@@ -33,28 +34,30 @@ import (
 )
 
 type runOptions struct {
-	Host        string
-	Port        int
-	Addr        string
-	DataDir     string
-	CacheDir    string
-	BTPort      int
-	UPnP        bool
+	Host          string
+	Port          int
+	Addr          string
+	DataDir       string
+	CacheDir      string
+	BTPort        int
+	UPnP          bool
 	OpenBrowser   bool
 	UploadLimitKB int
 	OPDSOnly      bool
-	CacheMB     int
-	Auth        string
-	UpdateURL   string
-	BTPortSet   bool
-	UPnPSet     bool
+	CacheMB       int
+	Auth          string
+	UpdateURL     string
+	BTPortSet     bool
+	UPnPSet       bool
+	HostSet       bool
+	AddrSet       bool
 }
 
 func main() {
 	var opts runOptions
 	var opdsOnly bool
 	flag.IntVar(&opts.Port, "port", 8090, "HTTP port")
-	flag.StringVar(&opts.Host, "host", "0.0.0.0", "HTTP listen host")
+	flag.StringVar(&opts.Host, "host", "0.0.0.0", "HTTP listen host (default: 0.0.0.0 in LAN host mode, 127.0.0.1 when host mode is off)")
 	flag.StringVar(&opts.Addr, "addr", "", "HTTP listen address host:port (overrides -host/-port)")
 	flag.StringVar(&opts.DataDir, "dir", "./data", "data directory")
 	flag.StringVar(&opts.CacheDir, "cache-dir", "", "torrent cache directory (default: <dir>/torrent_cache)")
@@ -75,6 +78,10 @@ func main() {
 			opts.BTPortSet = true
 		case "upnp":
 			opts.UPnPSet = true
+		case "host":
+			opts.HostSet = true
+		case "addr":
+			opts.AddrSet = true
 		}
 	})
 
@@ -226,6 +233,9 @@ func run(opts runOptions) error {
 			opts.UPnP = truthy(raw)
 		}
 	}
+	if err := applyHostModeBinding(database, &opts); err != nil {
+		return fmt.Errorf("apply LAN host mode: %w", err)
+	}
 
 	broker := events.New()
 	mgr, err := torrent.New(torrent.Config{
@@ -286,6 +296,27 @@ func run(opts runOptions) error {
 	printBanner(database, mgr, server, port, opts.OPDSOnly, absDir)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if server.HostModeEnabled() {
+		responder := discovery.NewResponder(discovery.DefaultPort, func() (discovery.Info, bool) {
+			if !server.HostModeEnabled() {
+				return discovery.Info{}, false
+			}
+			return discovery.Info{
+				ID:           server.InstanceID(),
+				Name:         server.HostName(),
+				Port:         port,
+				AuthRequired: server.AuthRequired(),
+				Version:      version.Version,
+				Platform:     runtime.GOOS,
+			}, true
+		})
+		if err := responder.Start(ctx); err != nil {
+			log.Printf("booktorr: LAN discovery responder: %v", err)
+		} else {
+			defer responder.Close()
+		}
+	}
 
 	go runConsole(ctx, database, mgr, server, port, opts.OPDSOnly)
 	go autoImportTorrents(ctx, database, mgr, torrentsDir)
@@ -350,6 +381,14 @@ func listenAddress(opts runOptions) (string, int, error) {
 	return net.JoinHostPort(host, strconv.Itoa(opts.Port)), opts.Port, nil
 }
 
+const consoleArt = `████   ███   ███  █   █ █████  ███  ████  ████
+█░░░█ █ ░░█ █ ░░█ █░ █ ░ ░█░░░█ ░░█ █░░░█ █░░░█
+████░░█░ ░█░█░ ░█░███ ░ ░ █░░░█░ ░█░████░░████░░
+█░░░█ █░░ █░█░░ █░█░░█ ░  █░░ █░░ █░█░░█░ █░░█░ ░
+████░░ ███ ░░███ ░█░░░█   █░░  ███ ░█░░░█░█░░░█░
+ ░░░░ ░ ░░░ ░ ░░░ ░░░  ░   ░░   ░░░ ░░░  ░ ░░  ░
+  ░░░░   ░░░   ░░░  ░   ░   ░    ░░░  ░   ░ ░   ░`
+
 func printBanner(database *db.DB, mgr *torrent.Manager, server *api.Server, port int, opdsOnly bool, dataDir string) {
 	auth := "выключена"
 	if values, err := database.GetSettings(); err == nil && truthy(values["auth_enabled"]) {
@@ -359,18 +398,89 @@ func printBanner(database *db.DB, mgr *torrent.Manager, server *api.Server, port
 	if opdsOnly {
 		mode = "только OPDS"
 	}
+	fmt.Println(consoleArt)
+	fmt.Println()
 	fmt.Println("BookTorr")
+	hostMode := server != nil && server.HostModeEnabled()
+	hostLabel := "выключен (доступ только с этого устройства)"
+	if hostMode {
+		hostLabel = "включён (доступен в локальной сети)"
+	}
 	fmt.Printf("  Версия: %s\n", version.Display())
 	fmt.Printf("  Режим: %s\n", mode)
-	for _, u := range api.AppURLs(port) {
+	fmt.Printf("  Хост локальной сети: %s\n", hostLabel)
+	for _, u := range serverURLs(port, hostMode) {
 		fmt.Printf("  Адрес: %s\n", u)
 	}
-	for _, u := range api.OPDSURLs(port) {
+	for _, u := range opdsURLs(port, hostMode) {
 		fmt.Printf("  OPDS:  %s\n", u)
 	}
 	fmt.Printf("  Авторизация: %s\n", auth)
+	fmt.Printf("  Подключено клиентов: %d\n", server.ConnectedClients())
 	fmt.Printf("  Кэш: %d МБ\n", mgr.CacheLimitMB())
 	fmt.Printf("  Данные: %s\n", dataDir)
+}
+
+// applyHostModeBinding keeps the persisted LAN host mode setting and the HTTP
+// listen address in sync. Explicit -host/-addr flags win and update the
+// setting; without flags the saved host_mode decides between loopback-only
+// (default) and all interfaces.
+func applyHostModeBinding(database *db.DB, opts *runOptions) error {
+	if opts.HostSet || opts.AddrSet {
+		host := opts.Host
+		if opts.AddrSet {
+			host = listenHostFromAddr(opts.Addr)
+		}
+		enabled := !isLoopbackListenHost(host)
+		return database.SetSetting("host_mode", strconv.FormatBool(enabled))
+	}
+	raw, err := database.GetSetting("host_mode")
+	if err == nil && strings.TrimSpace(raw) != "" && !truthy(raw) {
+		opts.Host = "127.0.0.1"
+	} else {
+		// Fresh installs are hosts by default so LAN discovery works right away.
+		opts.Host = "0.0.0.0"
+	}
+	return nil
+}
+
+func listenHostFromAddr(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" || !strings.Contains(addr, ":") {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return host
+}
+
+func isLoopbackListenHost(host string) bool {
+	host = strings.TrimSpace(strings.Trim(strings.ToLower(host), "[]"))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func serverURLs(port int, hostMode bool) []string {
+	if !hostMode {
+		return []string{fmt.Sprintf("http://127.0.0.1:%d", port)}
+	}
+	return api.AppURLs(port)
+}
+
+func opdsURLs(port int, hostMode bool) []string {
+	out := make([]string, 0)
+	for _, u := range serverURLs(port, hostMode) {
+		out = append(out, u+"/opds")
+	}
+	return out
 }
 
 func truthy(value string) bool {
@@ -394,13 +504,15 @@ func runConsole(ctx context.Context, database *db.DB, mgr *torrent.Manager, serv
 		cmd := strings.ToLower(fields[0])
 		switch cmd {
 		case "help", "?":
-			fmt.Println("Команды: status|ip, cache <МБ>, auth [user:pass|off], clear, vacuum, help")
+			fmt.Println("Команды: status|ip, clients, cache <МБ>, auth [user:pass|off], clear, vacuum, help")
 		case "status", "ip":
+			hostMode := server != nil && server.HostModeEnabled()
 			fmt.Printf("Режим: %s\n", map[bool]string{true: "только OPDS", false: "Web UI + OPDS"}[opdsOnly])
-			for _, u := range api.AppURLs(port) {
+			fmt.Printf("Хост локальной сети: %s\n", map[bool]string{true: "включён", false: "выключен"}[hostMode])
+			for _, u := range serverURLs(port, hostMode) {
 				fmt.Printf("UI:   %s\n", u)
 			}
-			for _, u := range api.OPDSURLs(port) {
+			for _, u := range opdsURLs(port, hostMode) {
 				fmt.Printf("OPDS: %s\n", u)
 			}
 			values, _ := database.GetSettings()
@@ -408,7 +520,9 @@ func runConsole(ctx context.Context, database *db.DB, mgr *torrent.Manager, serv
 			if truthy(values["auth_enabled"]) {
 				auth = "включена (" + values["auth_user"] + ")"
 			}
-			fmt.Printf("Авторизация: %s\nКэш: %d МБ\n", auth, mgr.CacheLimitMB())
+			fmt.Printf("Авторизация: %s\nПодключено клиентов: %d\nКэш: %d МБ\n", auth, server.ConnectedClients(), mgr.CacheLimitMB())
+		case "clients":
+			fmt.Printf("Подключено клиентов: %d\n", server.ConnectedClients())
 		case "cache":
 			if len(fields) < 2 {
 				fmt.Printf("Кэш: %d МБ\n", mgr.CacheLimitMB())
@@ -457,7 +571,6 @@ func runConsole(ctx context.Context, database *db.DB, mgr *torrent.Manager, serv
 			fmt.Printf("Неизвестная команда: %s (help)\n", cmd)
 		}
 		_ = ctx
-		_ = server
 	}
 }
 

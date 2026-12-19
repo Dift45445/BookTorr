@@ -35,10 +35,12 @@ public class BookTorrBridge {
     private static final String TAG = "BookTorr";
     private final Activity activity;
     private final String serverUrl;
+    private final LanDiscovery lanDiscovery;
 
     public BookTorrBridge(Activity activity, String serverUrl) {
         this.activity = activity;
         this.serverUrl = serverUrl;
+        this.lanDiscovery = new LanDiscovery(activity);
     }
 
     private SharedPreferences prefs() {
@@ -66,6 +68,7 @@ public class BookTorrBridge {
             out.put("remote_mode", p.getBoolean(BookTorrService.KEY_REMOTE_MODE, false));
             out.put("remote_url", p.getString(BookTorrService.KEY_REMOTE_URL, ""));
             out.put("background_server", BookTorrService.isBackgroundServerEnabled(activity));
+            out.put("host_mode", BookTorrService.isHostModeEnabled(activity));
         } catch (Exception err) {
             // Return an empty object; the Web UI falls back to its defaults.
         }
@@ -132,15 +135,41 @@ public class BookTorrBridge {
     }
 
     /** Called when the UI switches between the local and a remote server. */
+    /** Starts a LAN scan for other BookTorr servers; poll getLanScanResult(). */
+    @JavascriptInterface
+    public void startLanScan(int timeoutMs) {
+        lanDiscovery.start(timeoutMs);
+    }
+
+    @JavascriptInterface
+    public String getLanScanResult() {
+        return lanDiscovery.result();
+    }
+
+    /** Whether this device exposes its embedded server to the local network. */
+    @JavascriptInterface
+    public boolean getHostMode() {
+        return BookTorrService.isHostModeEnabled(activity);
+    }
+
+    @JavascriptInterface
+    public void setHostMode(boolean enabled) {
+        prefs().edit().putBoolean(BookTorrService.KEY_HOST_MODE, enabled).apply();
+    }
+
     @JavascriptInterface
     public void setRemoteMode(boolean remote, String url, String user, String pass, String token) {
-        prefs().edit()
+        SharedPreferences.Editor editor = prefs().edit()
                 .putBoolean(BookTorrService.KEY_REMOTE_MODE, remote)
                 .putString(BookTorrService.KEY_REMOTE_URL, url == null ? "" : url)
                 .putString("remote_user", user == null ? "" : user)
                 .putString("remote_pass", pass == null ? "" : pass)
-                .putString("remote_token", token == null ? "" : token)
-                .apply();
+                .putString("remote_token", token == null ? "" : token);
+        if (remote) {
+            // A device that connects to another host stops being a LAN host.
+            editor.putBoolean(BookTorrService.KEY_HOST_MODE, false);
+        }
+        editor.apply();
         if (BookTorrService.shouldUseLocalServer(activity)) startLocalServer();
         else stopLocalServer();
     }
@@ -383,6 +412,18 @@ public class BookTorrBridge {
             startTargetActivity(intent, packageName, "Выберите аудиоплеер");
         } catch (Exception err) {
             toast("Не удалось открыть аудиоплеер");
+        }
+    }
+
+    /** Updates Android MediaSession/notification for the built-in web player. */
+    @JavascriptInterface
+    public void updateAudioSession(String title, String artist, String chapter,
+                                   boolean playing, boolean active, long positionMs,
+                                   long durationMs, float speed, boolean hasPrevious,
+                                   boolean hasNext) {
+        if (activity instanceof MainActivity) {
+            ((MainActivity) activity).updateAudioSession(title, artist, chapter, playing, active,
+                    positionMs, durationMs, speed, hasPrevious, hasNext);
         }
     }
 

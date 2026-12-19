@@ -5,23 +5,29 @@ import {
   Card,
   DefinitionList,
   Dialog,
+  Disclosure,
   Label,
   Progress,
   Text,
 } from '@gravity-ui/uikit';
 import {
   ArrowDownToLine,
+  ArrowUpRightFromSquare,
   BookOpen,
   Heart,
   HeartFill,
   ListUl,
   MusicNote,
+  Picture,
+  Play,
   Star,
   StarFill,
   TrashBin,
 } from '@gravity-ui/icons';
-import {assetURL} from '../api';
+import {normalizeReaderFormat} from '../reader/types';
+import {api, assetURL, errorMessage} from '../api';
 import {useApp} from '../app-context';
+import {setCoverVersion} from '../covers';
 import type {ShelfItem} from '../types';
 import {
   authorNames,
@@ -29,6 +35,7 @@ import {
   bookExt,
   bookFormatBadge,
   bookFormats,
+  cleanFileName,
   fmtBytes,
   fmtDate,
   hasAudio,
@@ -38,6 +45,7 @@ import {
 } from '../utils';
 import {genreCodes, genreLabel, langLabel} from '../genres';
 import {BookCover, bookCoverURL} from './BookCover';
+import {useAudioPlayer} from '../audio/AudioPlayerContext';
 
 function formatLabel(ext: string): string {
   return ext === 'audio' ? 'Аудио' : ext.toUpperCase();
@@ -58,20 +66,61 @@ export function ShelfBookDialog({
 }) {
   const {
     prefs,
-    openBook,
+    audioStatuses,
+    openReader,
+    openBookExternal,
     toggleFavorite,
     rateBook,
     removeShelf,
-    openPlaylistUrl,
+    downloadAudioBook,
+    deleteOfflineAudio,
     openCatalogItem,
+    loadShelf,
     toast,
   } = useApp();
+  const {playBook, book: playingBook, playing: isPlayerPlaying} = useAudioPlayer();
   const coverRef = useRef<HTMLDivElement>(null);
+  const coverInputRef = useRef<HTMLInputElement>(null);
   const [seriesBusy, setSeriesBusy] = useState(false);
+  const [coverBusy, setCoverBusy] = useState(false);
 
   useEffect(() => {
     setSeriesBusy(false);
+    setCoverBusy(false);
   }, [item?.book_id]);
+
+  const uploadCover = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] || null;
+    event.target.value = '';
+    if (!file || !item) return;
+    const okType =
+      /^image\/(jpeg|png|webp)$/i.test(file.type) ||
+      (file.type === '' && /\.(jpe?g|png|webp)$/i.test(file.name));
+    if (!okType) {
+      toast('Выберите изображение JPEG, PNG или WebP', 'danger');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast('Обложка больше 10 МБ', 'danger');
+      return;
+    }
+    setCoverBusy(true);
+    try {
+      const form = new FormData();
+      form.append('cover', file);
+      const result = await api<{ok: boolean; cover_version?: number}>(
+        '/api/books/' + item.book_id + '/cover',
+        {method: 'POST', body: form},
+      );
+      setCoverVersion(item.book_id, result.cover_version || Date.now());
+      toast('Обложка обновлена', 'success');
+      await loadShelf();
+    } catch (err) {
+      toast(errorMessage(err), 'danger', 6000);
+    } finally {
+      setCoverBusy(false);
+    }
+  };
 
   const openSeries = (seriesName: string) => {
     if (!seriesName || seriesBusy) return;
@@ -117,6 +166,7 @@ export function ShelfBookDialog({
   const tracks = book.tracks || [];
   const audio = hasAudio(book);
   const audioOnly = isAudioOnly(book);
+  const isCurrentPlaying = playingBook?.id === book.id && isPlayerPlaying;
   const ext = bookExt(book);
   const hasFB2 = ext === 'fb2' || files.some((f) => String(f.ext || '').toLowerCase() === 'fb2');
   const shelfLocalExt = (() => {
@@ -125,9 +175,16 @@ export function ShelfBookDialog({
     return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
   })();
   const textExt = ext === 'audio' ? '' : ext || shelfLocalExt;
-  const audioSource =
-    (book.sources || []).find((src) => isAudioExt(String(src.ext || '').replace(/^\./, '')))?.source_id ||
-    bookDefaultSource(book);
+  const readerFormat = audioOnly
+    ? null
+    : shelfLocalExt
+      ? normalizeReaderFormat(shelfLocalExt)
+      : normalizeReaderFormat(ext);
+  const liveAudio = audioStatuses[book.id];
+  const audioStatus = liveAudio ? liveAudio.status : item.audio_status || 'absent';
+  const audioProgress = liveAudio ? liveAudio.progress : item.audio_progress || 0;
+  const audioBusy = audioStatus === 'downloading' || audioStatus === 'queued';
+  const audioDownloadLabel = audioOnly ? 'Скачать' : 'Скачать аудио';
   const genreLabels = codes.map((code) => genreLabel(code));
   const hasBibliographic =
     Boolean(item.publisher || item.city || item.pub_year || item.isbn || item.translators || book.series);
@@ -155,8 +212,33 @@ export function ShelfBookDialog({
       />
       <Dialog.Body className="bt-collection-dialog-body bt-shelf-book-body">
         <div className="bt-shelf-book-hero">
-          <div className="bt-shelf-book-cover" ref={coverRef}>
-            <BookCover src={bookCoverURL(book.id)} size="detail" alt={book.title} />
+          <div className="bt-shelf-book-cover-col">
+            <div className="bt-shelf-book-cover" ref={coverRef}>
+              <BookCover src={bookCoverURL(book.id)} size="detail" alt={book.title} />
+            </div>
+            <input
+              ref={coverInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              hidden
+              onChange={(event) => void uploadCover(event)}
+            />
+            <Button
+              view="outlined"
+              size="m"
+              className="bt-shelf-book-cover-upload"
+              loading={coverBusy}
+              disabled={coverBusy}
+              onClick={() => coverInputRef.current?.click()}
+            >
+              <Button.Icon>
+                <Picture />
+              </Button.Icon>
+              Загрузить обложку
+            </Button>
+            <Text color="secondary" variant="caption-2" className="bt-shelf-book-cover-hint">
+              JPEG, PNG или WebP до 10 МБ
+            </Text>
           </div>
           <div className="bt-shelf-book-main">
             <Text as="h3" variant="header-2" className="bt-shelf-book-title">
@@ -225,21 +307,78 @@ export function ShelfBookDialog({
                 </Label>
               ) : null}
             </div>
+            {audioBusy ? (
+              <div className="bt-book-fetch-progress" role="status">
+                <Progress value={Math.round(audioProgress * 100)} theme="success" size="xs" />
+                <Text color="secondary" variant="caption-2">
+                  Аудио {Math.round(audioProgress * 100)}%
+                </Text>
+              </div>
+            ) : null}
             <div className="bt-shelf-book-actions">
               {!audioOnly && textExt ? (
-                <Button view="action" size="l" onClick={() => void openBook(book.id)}>
-                  <Button.Icon>
-                    <BookOpen />
-                  </Button.Icon>
-                  Открыть
-                </Button>
+                <>
+                  <Button
+                    view="action"
+                    size="l"
+                    onClick={() => {
+                      onOpenChange(false);
+                      if (readerFormat) void openReader(book.id, undefined, readerFormat);
+                      else void openBookExternal(book.id);
+                    }}
+                  >
+                    <Button.Icon>
+                      {readerFormat ? <BookOpen /> : <ArrowUpRightFromSquare />}
+                    </Button.Icon>
+                    Открыть
+                  </Button>
+                  {readerFormat ? (
+                    <Button
+                      view="outlined"
+                      size="l"
+                      onClick={() => void openBookExternal(book.id)}
+                    >
+                      <Button.Icon>
+                        <ArrowUpRightFromSquare />
+                      </Button.Icon>
+                      Открыть во внешней читалке
+                    </Button>
+                  ) : null}
+                </>
               ) : null}
               {audio ? (
-                <Button view="outlined" size="l" onClick={() => openPlaylistUrl(book.id, audioSource)}>
+                <Button
+                  view="outlined"
+                  size="l"
+                  onClick={() => playBook(book)}
+                  aria-pressed={isCurrentPlaying}
+                >
                   <Button.Icon>
                     <MusicNote />
                   </Button.Icon>
-                  Слушать
+                  {isCurrentPlaying ? 'Воспроизводится' : 'Слушать'}
+                </Button>
+              ) : null}
+              {audio && audioStatus !== 'ready' ? (
+                <Button
+                  view="outlined"
+                  size="l"
+                  loading={audioBusy}
+                  disabled={audioBusy}
+                  onClick={() => void downloadAudioBook(book)}
+                >
+                  <Button.Icon>
+                    <ArrowDownToLine />
+                  </Button.Icon>
+                  {audioStatus === 'error' ? 'Повторить' : audioDownloadLabel}
+                </Button>
+              ) : null}
+              {audio && audioStatus === 'ready' ? (
+                <Button view="outlined" size="l" onClick={() => void deleteOfflineAudio(book.id)}>
+                  <Button.Icon>
+                    <TrashBin />
+                  </Button.Icon>
+                  Удалить копию
                 </Button>
               ) : null}
               <Button
@@ -278,6 +417,42 @@ export function ShelfBookDialog({
                 Убрать с полки
               </Button>
             </div>
+            {audio && tracks.length ? (
+              <section className="bt-shelf-book-section bt-shelf-book-chapters-section">
+                <Disclosure
+                  size="l"
+                  className="bt-shelf-book-chapters"
+                  summary={'Список глав (' + tracks.length + ')'}
+                >
+                  <div className="bt-shelf-track-list" aria-label={'Главы аудиокниги ' + book.title}>
+                    {tracks.map((track) => (
+                      <div className="bt-shelf-track-row" key={track.index}>
+                        <span className="bt-shelf-track-index">
+                          {String(track.index + 1).padStart(2, '0')}
+                        </span>
+                        <Button
+                          view="flat"
+                          size="s"
+                          className="bt-shelf-track-play"
+                          onClick={() => playBook(book, track.index)}
+                          title={'Слушать с главы ' + (track.index + 1)}
+                        >
+                          <Button.Icon>
+                            <Play width={14} height={14} />
+                          </Button.Icon>
+                          <span className="bt-shelf-track-title">
+                            {track.title || cleanFileName(track.file_name) || 'Глава ' + (track.index + 1)}
+                          </span>
+                        </Button>
+                        <Text color="secondary" variant="caption-2" className="bt-shelf-track-size">
+                          {fmtBytes(track.size || 0)}
+                        </Text>
+                      </div>
+                    ))}
+                  </div>
+                </Disclosure>
+              </section>
+            ) : null}
           </div>
         </div>
 

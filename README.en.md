@@ -25,13 +25,15 @@ Simply add a .torrent file of any book library or collection — BookTorr indexe
 
 - **Catalog & Fast Search** — works with torrent releases, FB2/EPUB files, and INPX indexes. Full-text search (SQLite FTS5) with filters by genre, language, year, format and rating, saved presets and shareable search URLs; series collections with cards.
 - **Collections & Cycles** — series collections in the catalog, fetching missing books in a cycle, separating translations and editions, and a single "Add collection" action that also creates a shelf collection.
-- **My Shelf** — search across books, annotations and notes, grid/list views, sorting, grouping and long-press drag ordering, regular and smart collections, detailed book cards, and LiveLib CSV import.
-- **Audiobooks** — stream audio directly from torrents and local folders without downloading the entire archive first.
+- **My Shelf** — search across books, annotations and notes, grid/list views, sorting, grouping and long-press drag ordering, regular and smart collections, detailed book cards, and LiveLib CSV import. Upload custom covers (JPEG/PNG/WebP) and change books/covers folders in settings — existing files are moved automatically.
+- **Audiobooks & BookTorr Player** — built-in lightweight default audio player: compact bar and fullscreen mode, chapters, 0.5–3× speed, sleep timer, independent per-book progress with a wave fill on shelf cards, offline audio, RAM/disk streaming cache and Android background media session. External players remain available in settings.
+- **Built-in Book Reader** — FB2, EPUB, PDF, DjVu, TXT, RTF, MOBI and AZW3/KF8: table of contents, search, themes and typography, paginated/scrolled modes, PDF/DjVu fit/zoom, exact reading position and `reading_progress` sync, safe rendering with CSP and sanitizer. External readers remain as a fallback.
+- **Local Network** — BookTorr starts as a LAN host: in Settings → Connection scan the network, find another BookTorr and connect to it (login and password required when auth is enabled). The connecting device automatically stops being a host, while the host keeps host mode and shows connected clients in settings and console; the “Local server (host)” toggle controls it manually.
 - **OPDS Catalog** — built-in `/opds` endpoint for e-readers and reading apps (KOReader, Cool Reader, FBReader, etc.).
 - **MCP Server for AI Agents** — read-only library access via HTTP SSE (`/api/mcp`) or stdio (`booktorr -mcp`) for searching, browsing, inspecting metadata/TOC, and reading chapters. A setup guide is downloadable from the web UI and included in [`MCP_GUIDE.md`](MCP_GUIDE.md).
 - **App Updates** — check GitHub Releases, view release notes and install only with user confirmation; books, database, cache and settings are preserved.
 - **Adaptive UI** — clean interface built with React and Gravity UI for desktop and mobile, with automatic E-Ink display optimization.
-- **Android** — standalone app with the Go server embedded: the local server runs only while the app is open by default, background mode is optional, and downloaded books are kept in `Downloads/BookTorr`.
+- **Android** — standalone app with the Go server and built-in reader/player: a fresh device starts as a LAN host, the local server runs while the app is open, background mode is optional, and downloaded books are kept in `Downloads/BookTorr`.
 
 ## Quick Start
 
@@ -53,12 +55,16 @@ booktorr.exe -dir C:\data\booktorr -port 8090      # Windows
 
 Open `http://localhost:8090` — catalog, shelf and OPDS are ready. The Android APK ships with the Go server embedded, so the phone becomes a standalone library.
 
+### Local Network
+
+By default BookTorr runs as a LAN host and answers discovery probes (UDP 8097). On another device open **Settings → Connection → BookTorr servers on the local network → Scan network** and pick the discovered server; if authorization is enabled on it, enter the login and password. The connecting device automatically stops being a host and becomes a client, while the host keeps host mode and shows the number of connected clients in settings and in the console line `Подключено клиентов: N`. In client mode settings, speed test, RAM, disk and shelf data belong to the connected host; in self-host mode they belong to the device itself. Disable the host manually with the “Local server (host)” toggle or `-host 127.0.0.1`.
+
 ## Command-line flags
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-port` | `8090` | HTTP port for Web UI and API |
-| `-host` | `0.0.0.0` | HTTP server interface (accessible from phone and e-reader on LAN) |
+| `-host` | `0.0.0.0` | HTTP server interface (LAN host by default; `127.0.0.1` disables host and discovery) |
 | `-addr` | — | Full `host:port` address; overrides `-host`/`-port` |
 | `-dir` | `./data` | Data directory (database, cache, shelf, indexes) |
 | `-cache-dir` | — | Separate torrent cache directory (default `<dir>/torrent_cache`) |

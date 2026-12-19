@@ -549,14 +549,10 @@ func (imp *BookImporter) mergeBooks(tx *sql.Tx) error {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO books_fts(rowid,title,authors,series)
-		SELECT id,title,authors,COALESCE(series,'') FROM books WHERE id >= ?`, imp.newBase); err != nil {
+		SELECT `+ftsNormalizedColumnsSQL()+` FROM books WHERE id >= ?`, imp.newBase); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`CREATE TRIGGER books_fts_insert AFTER INSERT ON books
-		BEGIN
-			INSERT INTO books_fts(rowid, title, authors, series)
-			VALUES (new.id, new.title, new.authors, COALESCE(new.series, ''));
-		END`)
+	_, err := tx.Exec(ftsInsertTriggerSQL())
 	return err
 }
 

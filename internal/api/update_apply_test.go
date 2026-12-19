@@ -660,6 +660,9 @@ func TestReplaceRootSameTorrentNameKeepsNewCacheReadable(t *testing.T) {
 	clientCfg := at.TestingConfig(t)
 	clientCfg.MaxAllocPeerRequestDataPerConn = 1 << 20
 	env := newUpdateApplyEnvAt(t, base, clientCfg)
+	// This test pins down the disk-backed cache files, so it opts out of the
+	// default RAM streaming cache.
+	env.mgr.SetStreamCacheMode(torrent.StreamCacheModeDisk)
 	eventsCh, unsubscribe := env.broker.Subscribe()
 	defer unsubscribe()
 

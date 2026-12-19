@@ -55,7 +55,8 @@ export function bookFormats(book: Book): string[] {
 }
 
 export function isAudioExt(ext: string): boolean {
-  return ['mp3', 'm4b', 'm4a', 'ogg', 'opus', 'flac'].includes(ext.replace(/^\./, '').toLowerCase());
+  const clean = ext.replace(/^\./, '').toLowerCase();
+  return clean === 'audio' || ['mp3', 'm4b', 'm4a', 'ogg', 'opus', 'flac'].includes(clean);
 }
 
 // bookFormatBadge is the compact catalog badge: "EPUB +2" (the count of extra

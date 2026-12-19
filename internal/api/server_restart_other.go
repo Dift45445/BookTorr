@@ -16,6 +16,6 @@ func restartProcess() error {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
-	args := append([]string{exe}, os.Args[1:]...)
+	args := append([]string{exe}, restartArgs(os.Args[1:])...)
 	return syscall.Exec(exe, args, os.Environ())
 }

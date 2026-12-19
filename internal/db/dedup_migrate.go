@@ -202,12 +202,7 @@ func (db *DB) migrateDedupV2() error {
 		`UPDATE books SET dedup_hash=(
 			SELECT w.new_hash FROM booktorr_dedup_work w WHERE w.book_id=books.id)
 		 WHERE id IN (SELECT book_id FROM booktorr_dedup_work WHERE old_hash<>new_hash)`,
-		`CREATE TRIGGER IF NOT EXISTS books_fts_update AFTER UPDATE ON books
-		 BEGIN
-		     DELETE FROM books_fts WHERE rowid = old.id;
-		     INSERT INTO books_fts(rowid, title, authors, series)
-		     VALUES (new.id, new.title, new.authors, COALESCE(new.series, ''));
-		 END`,
+		ftsUpdateTriggerSQL(),
 
 		`UPDATE torrents SET book_count=(
 			SELECT COUNT(DISTINCT book_id) FROM book_sources WHERE torrent_id=torrents.id)`,
@@ -485,12 +480,7 @@ func (db *DB) mergeDedupCards(backupVersion int, markerValue string) error {
 		`UPDATE books SET dedup_hash=(
 			SELECT w.new_hash FROM booktorr_dedup_work w WHERE w.book_id=books.id)
 		 WHERE id IN (SELECT book_id FROM booktorr_dedup_work WHERE old_hash<>new_hash)`,
-		`CREATE TRIGGER IF NOT EXISTS books_fts_update AFTER UPDATE ON books
-		 BEGIN
-		     DELETE FROM books_fts WHERE rowid = old.id;
-		     INSERT INTO books_fts(rowid, title, authors, series)
-		     VALUES (new.id, new.title, new.authors, COALESCE(new.series, ''));
-		 END`,
+		ftsUpdateTriggerSQL(),
 
 		`UPDATE torrents SET book_count=(
 			SELECT COUNT(DISTINCT book_id) FROM book_sources WHERE torrent_id=torrents.id)`,
@@ -544,20 +534,13 @@ func (db *DB) rebuildFTS() error {
 			tokenize='unicode61 remove_diacritics 2',
 			content='', contentless_delete=1, detail=column)`,
 		`INSERT INTO books_fts(rowid,title,authors,series)
-			SELECT id,title,authors,COALESCE(series,'') FROM books`,
-		`CREATE TRIGGER books_fts_insert AFTER INSERT ON books
-		 BEGIN
-		     INSERT INTO books_fts(rowid, title, authors, series)
-		     VALUES (new.id, new.title, new.authors, COALESCE(new.series, ''));
-		 END`,
+			SELECT ` + ftsNormalizedColumnsSQL() + ` FROM books`,
+		ftsInsertTriggerSQL(),
 		`CREATE TRIGGER books_fts_delete AFTER DELETE ON books BEGIN
 			DELETE FROM books_fts WHERE rowid = old.id;
 		END`,
-		`CREATE TRIGGER books_fts_update AFTER UPDATE ON books BEGIN
-			DELETE FROM books_fts WHERE rowid = old.id;
-			INSERT INTO books_fts(rowid, title, authors, series)
-			VALUES (new.id, new.title, new.authors, COALESCE(new.series, ''));
-		END`,
+		ftsUpdateTriggerSQL(),
+		ftsYoMarkerSQL,
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return fmt.Errorf("rebuild fts: %w", err)

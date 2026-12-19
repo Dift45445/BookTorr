@@ -38,7 +38,7 @@ func TestPlaylistChapterLabelsUTF8(t *testing.T) {
 	req := httptest.NewRequest("GET", "http://example.test/api/books/1/playlist", nil)
 	srv.writePlaylist(rec, req, 1, []db.AudioTrack{{
 		Index: 0, Title: "", FileName: "chapter.mp3", Ext: "mp3", Size: 10,
-	}})
+	}}, 0)
 	body := rec.Body.String()
 	if !utf8.ValidString(body) {
 		t.Fatalf("playlist is not valid UTF-8: %q", body)

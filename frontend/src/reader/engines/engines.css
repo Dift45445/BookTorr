@@ -1,0 +1,124 @@
+/* Styles owned by the BookTorr reader engines (lazy-loaded with the engines). */
+
+/* ---------- Foliate (FB2 / EPUB / MOBI / AZW3 / TXT) ---------- */
+
+.bt-reader-foliate {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bt-reader-bg, #eef2f8);
+}
+
+.bt-reader-foliate-view {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--bt-reader-paper, #ffffff);
+  color: var(--bt-reader-ink, #16213a);
+}
+
+.bt-reader-foliate-view::part(container) {
+  background-color: var(--bt-reader-paper, #ffffff);
+}
+
+/* ---------- Fixed-layout viewers (PDF / DjVu) ---------- */
+
+.bt-reader-fixed {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bt-reader-bg, #eef2f8);
+  color: var(--bt-reader-ink, #16213a);
+  font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.bt-reader-fixed-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 12px 28px;
+  box-sizing: border-box;
+  outline: none;
+}
+
+.bt-reader-fixed-pages {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  width: max-content;
+  min-width: 100%;
+  margin: 0 auto;
+  box-sizing: border-box;
+}
+
+.bt-reader-fixed-page {
+  position: relative;
+  flex: 0 0 auto;
+  overflow: hidden;
+  box-sizing: border-box;
+  background: var(--bt-reader-paper, #ffffff);
+  box-shadow: 0 2px 14px var(--bt-reader-shadow, rgba(15, 33, 77, 0.12));
+  border-radius: 2px;
+}
+
+.bt-reader-fixed-page canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.bt-reader-fixed-page-label {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  min-width: 1.6em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bt-reader-panel, #ffffff);
+  border: 1px solid var(--bt-reader-border, #d9e3f0);
+  color: var(--bt-reader-muted, #5c708f);
+  font-size: 11px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.82;
+}
+
+.bt-reader-fixed-page.is-error .bt-reader-fixed-page-label {
+  color: #b91c1c;
+  opacity: 1;
+}
+
+.bt-reader-pdf-page,
+.bt-reader-djvu-page {
+  /* Marker classes for host-side tests / integrations. */
+}
+
+@media (max-width: 640px) {
+  .bt-reader-fixed-scroll {
+    padding: 10px 6px 20px;
+  }
+
+  .bt-reader-fixed-pages {
+    gap: 10px;
+  }
+
+  .bt-reader-fixed-page-label {
+    right: 5px;
+    bottom: 5px;
+    font-size: 10px;
+    padding: 1px 6px;
+  }
+}

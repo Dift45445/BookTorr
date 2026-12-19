@@ -121,7 +121,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
 CREATE TRIGGER IF NOT EXISTS books_fts_insert AFTER INSERT ON books
 BEGIN
     INSERT INTO books_fts(rowid, title, authors, series)
-    VALUES (new.id, new.title, new.authors, COALESCE(new.series, ''));
+    VALUES (
+        new.id,
+        replace(replace(new.title, 'ё', 'е'), 'Ё', 'Е'),
+        replace(replace(new.authors, 'ё', 'е'), 'Ё', 'Е'),
+        replace(replace(COALESCE(new.series, ''), 'ё', 'е'), 'Ё', 'Е')
+    );
 END;
 
 CREATE TRIGGER IF NOT EXISTS books_fts_delete AFTER DELETE ON books BEGIN
@@ -131,7 +136,12 @@ END;
 CREATE TRIGGER IF NOT EXISTS books_fts_update AFTER UPDATE ON books BEGIN
     DELETE FROM books_fts WHERE rowid = old.id;
     INSERT INTO books_fts(rowid, title, authors, series)
-    VALUES (new.id, new.title, new.authors, COALESCE(new.series, ''));
+    VALUES (
+        new.id,
+        replace(replace(new.title, 'ё', 'е'), 'Ё', 'Е'),
+        replace(replace(new.authors, 'ё', 'е'), 'Ё', 'Е'),
+        replace(replace(COALESCE(new.series, ''), 'ё', 'е'), 'Ё', 'Е')
+    );
 END;
 
 CREATE TABLE IF NOT EXISTS catalog_cache (

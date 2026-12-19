@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,24 +14,27 @@ import (
 	"strings"
 
 	"booktorr/internal/db"
+	"booktorr/internal/torrent"
 )
 
 const (
-	settingCacheLimit   = "cache_limit_mb"
-	settingAuthEnabled  = "auth_enabled"
-	settingAuthUser     = "auth_user"
-	settingAuthPass     = "auth_pass"
-	settingAuthLocal    = "auth_local"
-	settingAuthToken    = "auth_token"
-	settingConnection   = "connection_mode"
-	settingRemoteURL    = "remote_url"
-	settingRemoteUser   = "remote_user"
-	settingRemotePass   = "remote_pass"
-	settingTorrentPort  = "torrent_bt_port"
-	settingTorrentUPnP  = "torrent_bt_upnp"
-	defaultCacheLimitMB = 512
-	defaultTorrentPort  = 42069
-	authRealm           = `Basic realm="BookTorr"`
+	settingCacheLimit     = "cache_limit_mb"
+	settingStreamCache    = "stream_cache_mode"
+	settingStreamRAMLimit = "stream_ram_limit_mb"
+	settingAuthEnabled    = "auth_enabled"
+	settingAuthUser       = "auth_user"
+	settingAuthPass       = "auth_pass"
+	settingAuthLocal      = "auth_local"
+	settingAuthToken      = "auth_token"
+	settingConnection     = "connection_mode"
+	settingRemoteURL      = "remote_url"
+	settingRemoteUser     = "remote_user"
+	settingRemotePass     = "remote_pass"
+	settingTorrentPort    = "torrent_bt_port"
+	settingTorrentUPnP    = "torrent_bt_upnp"
+	defaultCacheLimitMB   = 512
+	defaultTorrentPort    = 42069
+	authRealm             = `Basic realm="BookTorr"`
 )
 
 type authConfig struct {
@@ -147,29 +151,42 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 }
 
 type settingsResponse struct {
-	CacheLimitMB   int64    `json:"cache_limit_mb"`
-	AuthEnabled    bool     `json:"auth_enabled"`
-	AuthUser       string   `json:"auth_user"`
-	AuthPass       string   `json:"auth_pass"`
-	AuthLocal      bool     `json:"auth_local"`
-	AuthToken      string   `json:"auth_token,omitempty"`
-	ConnectionMode string   `json:"connection_mode"`
-	RemoteURL      string   `json:"remote_url"`
-	RemoteUser     string   `json:"remote_user"`
-	RemotePass     string   `json:"remote_pass"`
-	ListenPort     int      `json:"listen_port"`
-	LanIPs         []string `json:"lan_ips"`
-	AppURLs        []string `json:"app_urls"`
-	OPDSURLs       []string `json:"opds_urls"`
-	DBBytes        int64    `json:"db_bytes"`
-	CacheBytes     int64    `json:"cache_bytes"`
-	ShelfBytes     int64    `json:"shelf_bytes"`
-	DataBytes      int64    `json:"data_bytes"`
-	DiskFreeBytes  uint64   `json:"disk_free_bytes"`
-	DiskTotalBytes uint64   `json:"disk_total_bytes"`
-	TorrentPort    int64    `json:"torrent_bt_port"`
-	TorrentUPnP    bool     `json:"torrent_bt_upnp"`
-	OPDSOnly       bool     `json:"opds_only"`
+	CacheLimitMB        int64    `json:"cache_limit_mb"`
+	StreamCacheMode     string   `json:"stream_cache_mode"`
+	StreamRAMBytes      int64    `json:"stream_ram_bytes"`
+	StreamRAMLimitBytes int64    `json:"stream_ram_limit_bytes"`
+	StreamRAMLimitMinMB int64    `json:"stream_ram_limit_min_mb"`
+	StreamRAMLimitMaxMB int64    `json:"stream_ram_limit_max_mb"`
+	AuthEnabled         bool     `json:"auth_enabled"`
+	AuthUser            string   `json:"auth_user"`
+	AuthPass            string   `json:"auth_pass"`
+	AuthLocal           bool     `json:"auth_local"`
+	AuthToken           string   `json:"auth_token,omitempty"`
+	ConnectionMode      string   `json:"connection_mode"`
+	RemoteURL           string   `json:"remote_url"`
+	RemoteUser          string   `json:"remote_user"`
+	RemotePass          string   `json:"remote_pass"`
+	HostMode            bool     `json:"host_mode"`
+	InstanceID          string   `json:"instance_id"`
+	ConnectedClients    int      `json:"connected_clients"`
+	ListenPort          int      `json:"listen_port"`
+	LanIPs              []string `json:"lan_ips"`
+	AppURLs             []string `json:"app_urls"`
+	OPDSURLs            []string `json:"opds_urls"`
+	DBBytes             int64    `json:"db_bytes"`
+	CacheBytes          int64    `json:"cache_bytes"`
+	ShelfBytes          int64    `json:"shelf_bytes"`
+	CoversBytes         int64    `json:"covers_bytes"`
+	DataBytes           int64    `json:"data_bytes"`
+	BooksDir            string   `json:"books_dir"`
+	CoversDir           string   `json:"covers_dir"`
+	DefaultBooksDir     string   `json:"default_books_dir"`
+	DefaultCoversDir    string   `json:"default_covers_dir"`
+	DiskFreeBytes       uint64   `json:"disk_free_bytes"`
+	DiskTotalBytes      uint64   `json:"disk_total_bytes"`
+	TorrentPort         int64    `json:"torrent_bt_port"`
+	TorrentUPnP         bool     `json:"torrent_bt_upnp"`
+	OPDSOnly            bool     `json:"opds_only"`
 }
 
 func (s *Server) settingsResponse() settingsResponse {
@@ -188,28 +205,56 @@ func (s *Server) settingsResponse() settingsResponse {
 			btPort = parsed
 		}
 	}
+	streamMode := torrent.DefaultStreamCacheMode
+	if raw := strings.TrimSpace(values[settingStreamCache]); raw != "" {
+		streamMode = torrent.NormalizeStreamCacheMode(raw)
+	}
+	streamRAMMB := torrent.StreamRAMCacheMinMB
+	if raw := strings.TrimSpace(values[settingStreamRAMLimit]); raw != "" {
+		if parsed, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil {
+			streamRAMMB = torrent.NormalizeRAMCacheLimitMB(parsed)
+		}
+	}
+	streamRAMLimit := streamRAMMB << 20
+	if s.Mgr != nil {
+		streamRAMLimit = s.Mgr.RAMCacheLimitBytes()
+	}
 	diskFree, diskTotal := diskSpace(s.DataDir)
+	booksDir := s.booksDir()
+	coversDir := s.coversDir()
 	resp := settingsResponse{
-		CacheLimitMB:   cacheMB,
-		AuthEnabled:    truthy(values[settingAuthEnabled]),
-		AuthUser:       values[settingAuthUser],
-		AuthPass:       values[settingAuthPass],
-		AuthLocal:      authLocalEnabled(values),
-		ConnectionMode: strings.TrimSpace(values[settingConnection]),
-		RemoteURL:      values[settingRemoteURL],
-		RemoteUser:     values[settingRemoteUser],
-		RemotePass:     values[settingRemotePass],
-		ListenPort:     port,
-		LanIPs:         LocalIPs(),
-		AppURLs:        AppURLs(port),
-		OPDSURLs:       OPDSURLs(port),
-		DBBytes:        dbFilesSize(s.DataDir),
-		ShelfBytes:     shelfBooksSize(filepath.Join(s.DataDir, "my_books")),
-		DiskFreeBytes:  diskFree,
-		DiskTotalBytes: diskTotal,
-		TorrentPort:    btPort,
-		TorrentUPnP:    truthy(values[settingTorrentUPnP]),
-		OPDSOnly:       s.OPDSOnly,
+		CacheLimitMB:        cacheMB,
+		StreamCacheMode:     streamMode,
+		StreamRAMLimitBytes: streamRAMLimit,
+		StreamRAMLimitMinMB: torrent.StreamRAMCacheMinMB,
+		StreamRAMLimitMaxMB: torrent.StreamRAMCacheMaxMB(),
+		AuthEnabled:         truthy(values[settingAuthEnabled]),
+		AuthUser:            values[settingAuthUser],
+		AuthPass:            values[settingAuthPass],
+		AuthLocal:           authLocalEnabled(values),
+		ConnectionMode:      strings.TrimSpace(values[settingConnection]),
+		RemoteURL:           values[settingRemoteURL],
+		RemoteUser:          values[settingRemoteUser],
+		RemotePass:          values[settingRemotePass],
+		HostMode:            s.HostModeEnabled(),
+		InstanceID:          s.InstanceID(),
+		ConnectedClients:    s.ConnectedClients(),
+		ListenPort:          port,
+		LanIPs:              LocalIPs(),
+		AppURLs:             AppURLs(port),
+		OPDSURLs:            OPDSURLs(port),
+		DBBytes:             dbFilesSize(s.DataDir),
+		ShelfBytes:          shelfBooksSize(booksDir),
+		CoversBytes:         dirSize(coversDir),
+		BooksDir:            booksDir,
+		CoversDir:           coversDir,
+		DefaultBooksDir:     s.defaultBooksDir(),
+		DefaultCoversDir:    s.defaultCoversDir(),
+		DiskFreeBytes:       diskFree,
+		DiskTotalBytes:      diskTotal,
+		TorrentPort:         btPort,
+		TorrentUPnP:         truthy(values[settingTorrentUPnP]),
+		OPDSOnly:            s.OPDSOnly,
 	}
 	if resp.ConnectionMode == "" {
 		resp.ConnectionMode = "local"
@@ -230,8 +275,9 @@ func (s *Server) settingsResponse() settingsResponse {
 	}
 	if s.Mgr != nil {
 		resp.CacheBytes = s.Mgr.CacheSizeOnDisk()
+		resp.StreamRAMBytes = s.Mgr.RAMCacheBytes()
 	}
-	resp.DataBytes = resp.DBBytes + resp.CacheBytes + resp.ShelfBytes
+	resp.DataBytes = resp.DBBytes + resp.CacheBytes + resp.ShelfBytes + resp.CoversBytes
 	return resp
 }
 
@@ -280,17 +326,22 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsRequest struct {
-	CacheLimitMB   *int64  `json:"cache_limit_mb"`
-	AuthEnabled    *bool   `json:"auth_enabled"`
-	AuthUser       *string `json:"auth_user"`
-	AuthPass       *string `json:"auth_pass"`
-	AuthLocal      *bool   `json:"auth_local"`
-	ConnectionMode *string `json:"connection_mode"`
-	RemoteURL      *string `json:"remote_url"`
-	RemoteUser     *string `json:"remote_user"`
-	RemotePass     *string `json:"remote_pass"`
-	TorrentPort    *int64  `json:"torrent_bt_port"`
-	TorrentUPnP    *bool   `json:"torrent_bt_upnp"`
+	CacheLimitMB     *int64  `json:"cache_limit_mb"`
+	StreamCacheMode  *string `json:"stream_cache_mode"`
+	StreamRAMLimitMB *int64  `json:"stream_ram_limit_mb"`
+	AuthEnabled      *bool   `json:"auth_enabled"`
+	AuthUser         *string `json:"auth_user"`
+	AuthPass         *string `json:"auth_pass"`
+	AuthLocal        *bool   `json:"auth_local"`
+	ConnectionMode   *string `json:"connection_mode"`
+	RemoteURL        *string `json:"remote_url"`
+	RemoteUser       *string `json:"remote_user"`
+	RemotePass       *string `json:"remote_pass"`
+	HostMode         *bool   `json:"host_mode"`
+	TorrentPort      *int64  `json:"torrent_bt_port"`
+	TorrentUPnP      *bool   `json:"torrent_bt_upnp"`
+	BooksDir         *string `json:"books_dir"`
+	CoversDir        *string `json:"covers_dir"`
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
@@ -312,6 +363,23 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		updates[settingCacheLimit] = strconv.FormatInt(mb, 10)
+	}
+	if req.StreamCacheMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.StreamCacheMode))
+		if mode != torrent.StreamCacheModeRAM && mode != torrent.StreamCacheModeDisk {
+			writeError(w, http.StatusBadRequest, "stream_cache_mode must be ram or disk")
+			return
+		}
+		updates[settingStreamCache] = mode
+	}
+	if req.StreamRAMLimitMB != nil {
+		mb := *req.StreamRAMLimitMB
+		maxMB := torrent.StreamRAMCacheMaxMB()
+		if mb < torrent.StreamRAMCacheMinMB || mb > maxMB {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("stream_ram_limit_mb must be between %d and %d", torrent.StreamRAMCacheMinMB, maxMB))
+			return
+		}
+		updates[settingStreamRAMLimit] = strconv.FormatInt(mb, 10)
 	}
 	if req.AuthEnabled != nil {
 		updates[settingAuthEnabled] = strconv.FormatBool(*req.AuthEnabled)
@@ -347,6 +415,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if req.RemotePass != nil {
 		updates[settingRemotePass] = *req.RemotePass
 	}
+	if req.HostMode != nil {
+		updates[settingHostMode] = strconv.FormatBool(*req.HostMode)
+	}
 	if req.TorrentPort != nil {
 		port := *req.TorrentPort
 		if port < 0 || port > 65535 {
@@ -357,6 +428,81 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TorrentUPnP != nil {
 		updates[settingTorrentUPnP] = strconv.FormatBool(*req.TorrentUPnP)
+	}
+
+	currentBooks := s.booksDir()
+	currentCovers := s.coversDir()
+	newBooks, newCovers := currentBooks, currentCovers
+	storeBooks, storeCovers := "", ""
+	if req.BooksDir != nil {
+		raw := strings.TrimSpace(*req.BooksDir)
+		if raw == "" {
+			newBooks = filepath.Clean(s.defaultBooksDir())
+			storeBooks = ""
+		} else {
+			cleaned, err := cleanDirSetting(raw)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			newBooks = cleaned
+			if samePath(newBooks, s.defaultBooksDir()) {
+				storeBooks = ""
+			} else {
+				storeBooks = newBooks
+			}
+		}
+		updates[settingBooksDir] = storeBooks
+	}
+	if req.CoversDir != nil {
+		raw := strings.TrimSpace(*req.CoversDir)
+		if raw == "" {
+			newCovers = filepath.Clean(s.defaultCoversDir())
+			storeCovers = ""
+		} else {
+			cleaned, err := cleanDirSetting(raw)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			newCovers = cleaned
+			if samePath(newCovers, s.defaultCoversDir()) {
+				storeCovers = ""
+			} else {
+				storeCovers = newCovers
+			}
+		}
+		updates[settingCoversDir] = storeCovers
+	}
+	if pathWithin(newBooks, newCovers) || pathWithin(newCovers, newBooks) {
+		writeError(w, http.StatusBadRequest, "Папки книг и обложек не должны совпадать или вкладываться друг в друга")
+		return
+	}
+	booksChanged := !samePath(newBooks, currentBooks)
+	coversChanged := !samePath(newCovers, currentCovers)
+	if booksChanged && s.audioJobs != nil && s.audioJobs.hasActive() {
+		writeError(w, http.StatusConflict, "Дождитесь окончания загрузки аудиокниг перед сменой папки книг")
+		return
+	}
+	if booksChanged && pathWithin(newBooks, currentBooks) {
+		writeError(w, http.StatusBadRequest, "Новая папка книг не может находиться внутри текущей папки")
+		return
+	}
+	if coversChanged && pathWithin(newCovers, currentCovers) {
+		writeError(w, http.StatusBadRequest, "Новая папка обложек не может находиться внутри текущей папки")
+		return
+	}
+	if booksChanged {
+		if err := ensureWritableDir(newBooks); err != nil {
+			writeError(w, http.StatusBadRequest, "Нет доступа для записи в папку книг: "+err.Error())
+			return
+		}
+	}
+	if coversChanged {
+		if err := ensureWritableDir(newCovers); err != nil {
+			writeError(w, http.StatusBadRequest, "Нет доступа для записи в папку обложек: "+err.Error())
+			return
+		}
 	}
 
 	merged := db.Settings{}
@@ -384,12 +530,66 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			merged[settingAuthToken] = token
 		}
 	}
+	var movedBooks, movedCovers []movedFile
+	if booksChanged {
+		moved, err := relocateDir(currentBooks, newBooks)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Не удалось перенести папку книг: "+err.Error())
+			return
+		}
+		movedBooks = moved
+		if err := s.DB.RewriteShelfPathPrefix(currentBooks, newBooks); err != nil {
+			reverseMovedFiles(movedBooks)
+			writeError(w, http.StatusInternalServerError, "Не удалось обновить пути книг: "+err.Error())
+			return
+		}
+	}
+	if coversChanged {
+		moved, err := relocateDir(currentCovers, newCovers)
+		if err != nil {
+			if booksChanged {
+				_ = s.DB.RewriteShelfPathPrefix(newBooks, currentBooks)
+				reverseMovedFiles(movedBooks)
+			}
+			writeError(w, http.StatusInternalServerError, "Не удалось перенести папку обложек: "+err.Error())
+			return
+		}
+		movedCovers = moved
+	}
 	if err := s.DB.SetSettings(updates); err != nil {
+		if coversChanged && len(movedCovers) > 0 {
+			reverseMovedFiles(movedCovers)
+		}
+		if booksChanged {
+			_ = s.DB.RewriteShelfPathPrefix(newBooks, currentBooks)
+			if len(movedBooks) > 0 {
+				reverseMovedFiles(movedBooks)
+			}
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if req.BooksDir != nil {
+		s.storageMu.Lock()
+		s.booksDirOverride = storeBooks
+		if s.Shelf != nil {
+			s.Shelf.BooksDir = newBooks
+		}
+		s.storageMu.Unlock()
+	}
+	if req.CoversDir != nil {
+		s.storageMu.Lock()
+		s.coversDirOverride = storeCovers
+		s.storageMu.Unlock()
+	}
 	if req.CacheLimitMB != nil && s.Mgr != nil {
 		s.Mgr.SetCacheLimitMB(*req.CacheLimitMB)
+	}
+	if req.StreamCacheMode != nil && s.Mgr != nil {
+		s.Mgr.SetStreamCacheMode(strings.ToLower(strings.TrimSpace(*req.StreamCacheMode)))
+	}
+	if req.StreamRAMLimitMB != nil && s.Mgr != nil {
+		s.Mgr.SetRAMCacheLimitMB(*req.StreamRAMLimitMB)
 	}
 	writeJSON(w, http.StatusOK, s.settingsResponse())
 }

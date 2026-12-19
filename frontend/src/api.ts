@@ -121,11 +121,17 @@ export function localServerURL(): string {
       console.error(err);
     }
   }
-  if (!remoteBase() && /^https?:$/.test(window.location.protocol)) {
+  // When the Web UI itself is served by the local server (even if the UI is
+  // connected to a remote host), its origin is the correct local address.
+  // This must not depend on the saved remote port (hosts may use different
+  // ports).
+  if (/^https?:$/.test(window.location.protocol) && isLocalHostname(window.location.hostname)) {
     return window.location.origin;
   }
-  const port = (settingsCache && settingsCache.listen_port) || 8090;
-  return 'http://127.0.0.1:' + port;
+  // The current settings belong to the remote host, so their listen_port is
+  // not a reliable local port. The embedded/desktop local server defaults to
+  // 8090 when the UI was loaded directly from a remote host.
+  return 'http://127.0.0.1:8090';
 }
 
 export function isLocalHostname(hostname: string): boolean {

@@ -192,15 +192,15 @@ export function AddressRows({
     <div className="bt-network-list">
       {entries.map(([label, url]) => (
         <div className="bt-network-row" key={label + url}>
-          <Text color="secondary" className="bt-network-label">
-            {label}
-          </Text>
-          <Text as="code" variant="code-1" className="bt-network-code">
+          <span className="bt-network-label">{label}</span>
+          <Text as="code" variant="code-1" className="bt-network-code" title={url}>
             {url}
           </Text>
           <Button
-            view="flat"
+            view="outlined"
             size="s"
+            className="bt-network-copy"
+            aria-label={'Копировать адрес ' + url}
             onClick={() => {
               void navigator.clipboard
                 .writeText(url)
@@ -211,7 +211,7 @@ export function AddressRows({
             <Button.Icon>
               <Copy />
             </Button.Icon>
-            Копировать
+            <span className="bt-network-copy-label">Копировать</span>
           </Button>
         </div>
       ))}

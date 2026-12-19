@@ -189,6 +189,9 @@ func (db *DB) applySchema() error {
 	if err := db.ensureShelfOrderV8(); err != nil {
 		return fmt.Errorf("db.ensureShelfOrderV8: %w", err)
 	}
+	if err := db.migrateFTSYo(); err != nil {
+		return fmt.Errorf("db.migrateFTSYo: %w", err)
+	}
 	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
 		return err
 	}
@@ -724,6 +727,36 @@ type AudioTrack struct {
 
 const audioExtSQL = `('mp3','m4b','m4a','ogg','opus','flac')`
 
+// ftsFold folds ё/Ё into е/Е before text is written to books_fts. ftsQuery()
+// and normalizeCatalogSearch() already fold the query, so the index has to
+// keep the same form; otherwise "алена*" misses "Алёна" and an unfiltered
+// search (whose FTS count is non-zero because of other books) never runs the
+// bt_contains fallback, while the audio-only/text-only filter does.
+func ftsFold(col string) string {
+	return `replace(replace(` + col + `,'ё','е'),'Ё','Е')`
+}
+
+func ftsNormalizedColumnsSQL() string {
+	return `id, ` + ftsFold("title") + `, ` + ftsFold("authors") + `, ` + ftsFold("COALESCE(series,'')")
+}
+
+func ftsInsertTriggerSQL() string {
+	return `CREATE TRIGGER books_fts_insert AFTER INSERT ON books
+		BEGIN
+			INSERT INTO books_fts(rowid, title, authors, series)
+			VALUES (new.id, ` + ftsFold("new.title") + `, ` + ftsFold("new.authors") + `, ` + ftsFold("COALESCE(new.series,'')") + `);
+		END`
+}
+
+func ftsUpdateTriggerSQL() string {
+	return `CREATE TRIGGER books_fts_update AFTER UPDATE ON books
+		BEGIN
+			DELETE FROM books_fts WHERE rowid = old.id;
+			INSERT INTO books_fts(rowid, title, authors, series)
+			VALUES (new.id, ` + ftsFold("new.title") + `, ` + ftsFold("new.authors") + `, ` + ftsFold("COALESCE(new.series,'')") + `);
+		END`
+}
+
 // BookInsert holds data for batch insertion.
 type BookInsert struct {
 	DedupHash   string
@@ -826,6 +859,20 @@ func (db *DB) SearchBooksAdvanced(p SearchParams) ([]Book, int, error) {
 	if total > 0 || strings.TrimSpace(p.Query) == "" {
 		return books, total, nil
 	}
+	// The content-type filter must not change how the query is matched:
+	// «Все» is the union of «Текст» and «Аудио». FTS found nothing under the
+	// selected type, but if it does match something without that restriction,
+	// the unfiltered view would return its FTS result without the fallback;
+	// running the substring scan here would show cards in «Текст»/«Аудио»
+	// that «Все» does not contain.
+	ctype := strings.ToLower(strings.TrimSpace(p.ContentType))
+	if ctype != "" && ctype != "all" {
+		probe := p
+		probe.ContentType = ""
+		if db.ftsHasMatches(probe) {
+			return books, total, nil
+		}
+	}
 	// FTS5 prefix matching misses inflected forms, hyphenated titles and names
 	// written in another case/encoding. When it finds nothing, retry once with
 	// a substring scan so a user query never returns a bare empty list.
@@ -834,6 +881,19 @@ func (db *DB) SearchBooksAdvanced(p SearchParams) ([]Book, int, error) {
 		return books, total, nil
 	}
 	return fallback, fallbackTotal, nil
+}
+
+// ftsHasMatches reports whether the FTS part of the filter matches at least one
+// book. The substring scan is deliberately not used here.
+func (db *DB) ftsHasMatches(p SearchParams) bool {
+	p.Page, p.PageSize = 1, 1
+	filter := db.buildSearchFilter(p, false)
+	if filter.ftsText == "" {
+		return false
+	}
+	var one int
+	err := db.queryRowRead(`SELECT 1 FROM books b`+filter.where+` LIMIT 1`, filter.args...).Scan(&one)
+	return err == nil && one == 1
 }
 
 func (db *DB) searchBooks(p SearchParams, substring bool) ([]Book, int, error) {
@@ -2309,20 +2369,13 @@ func (db *DB) migrateFTSIfNeeded() error {
 			tokenize='unicode61 remove_diacritics 2',
 			content='', contentless_delete=1, detail=column)`,
 		`INSERT INTO books_fts(rowid,title,authors,series)
-			SELECT id,title,authors,COALESCE(series,'') FROM books`,
-		`CREATE TRIGGER books_fts_insert AFTER INSERT ON books
-			BEGIN
-				INSERT INTO books_fts(rowid, title, authors, series)
-				VALUES (new.id, new.title, new.authors, COALESCE(new.series, ''));
-			END`,
+			SELECT ` + ftsNormalizedColumnsSQL() + ` FROM books`,
+		ftsInsertTriggerSQL(),
 		`CREATE TRIGGER books_fts_delete AFTER DELETE ON books BEGIN
 			DELETE FROM books_fts WHERE rowid = old.id;
 		END`,
-		`CREATE TRIGGER books_fts_update AFTER UPDATE ON books BEGIN
-			DELETE FROM books_fts WHERE rowid = old.id;
-			INSERT INTO books_fts(rowid, title, authors, series)
-			VALUES (new.id, new.title, new.authors, COALESCE(new.series, ''));
-		END`,
+		ftsUpdateTriggerSQL(),
+		ftsYoMarkerSQL,
 	}
 	tx, err := db.Begin()
 	if err != nil {
@@ -2332,6 +2385,68 @@ func (db *DB) migrateFTSIfNeeded() error {
 	for _, q := range statements {
 		if _, err := tx.Exec(q); err != nil {
 			return fmt.Errorf("migrate fts: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+const (
+	ftsYoVersionKey = "fts_yo_version"
+	ftsYoMarkerSQL  = `INSERT INTO settings(key,value) VALUES ('fts_yo_version','1')
+		ON CONFLICT(key) DO UPDATE SET value='1'`
+	ftsYoRowCondition = `(instr(title,'ё')>0 OR instr(title,'Ё')>0
+		OR instr(authors,'ё')>0 OR instr(authors,'Ё')>0
+		OR instr(COALESCE(series,''),'ё')>0 OR instr(COALESCE(series,''),'Ё')>0)`
+)
+
+// migrateFTSYo rewrites legacy FTS rows that still contain raw ё/Ё tokens into
+// the folded form used by new imports and triggers. It is idempotent through
+// the fts_yo_version setting; only the affected rows are reindexed, so a large
+// existing catalog does not have to rebuild the whole FTS table on startup.
+func (db *DB) migrateFTSYo() error {
+	// applySchema runs before the read-only pool is opened, so read the
+	// marker through the writer connection.
+	var marker string
+	if err := db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key=?),'')`, ftsYoVersionKey).Scan(&marker); err != nil {
+		return err
+	}
+	if marker == "1" {
+		return nil
+	}
+	var sqlText string
+	err := db.QueryRow(`SELECT COALESCE(sql,'') FROM sqlite_master WHERE type='table' AND name='books_fts'`).Scan(&sqlText)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if sqlText == "" {
+		return nil
+	}
+	// Older FTS layouts (external content or contentless without
+	// contentless_delete) cannot delete a single row in place: recreate the
+	// normalized index instead, which also updates the triggers.
+	if !strings.Contains(sqlText, "contentless_delete=1") {
+		return db.rebuildFTS()
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	for _, q := range []string{
+		`DELETE FROM books_fts WHERE rowid IN (SELECT id FROM books WHERE ` + ftsYoRowCondition + `)`,
+		`INSERT INTO books_fts(rowid,title,authors,series)
+			SELECT ` + ftsNormalizedColumnsSQL() + ` FROM books WHERE ` + ftsYoRowCondition,
+		`DROP TRIGGER IF EXISTS books_fts_insert`,
+		`DROP TRIGGER IF EXISTS books_fts_update`,
+		ftsInsertTriggerSQL(),
+		ftsUpdateTriggerSQL(),
+		ftsYoMarkerSQL,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return fmt.Errorf("migrate fts yo: %w", err)
 		}
 	}
 	return tx.Commit()

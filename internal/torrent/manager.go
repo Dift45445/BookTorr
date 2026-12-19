@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -139,14 +140,15 @@ type Config struct {
 
 // Manager owns the torrent client and the indexing pipeline.
 type Manager struct {
-	db        *db.DB
-	client    *at.Client
-	storage   storage.ClientImplCloser
-	cfg       Config
-	broker    *events.Broker
-	torrents  map[string]*managed
-	replacing map[string]bool
-	mu        sync.RWMutex
+	db          *db.DB
+	client      *at.Client
+	storage     storage.ClientImplCloser
+	streamCache *streamRAMCache
+	cfg         Config
+	broker      *events.Broker
+	torrents    map[string]*managed
+	replacing   map[string]bool
+	mu          sync.RWMutex
 	// importMu serializes INPX parsing and catalog writes. SQLite has a
 	// single writer; allowing two torrents to index at once causes
 	// SQLITE_BUSY and interleaved progress updates.
@@ -174,10 +176,10 @@ type Manager struct {
 	// activityMu protects the last observed transfer timestamp/sample used by
 	// the Android foreground service to hold wake locks only while work is
 	// actually happening.
-	activityMu         sync.Mutex
-	lastActivity       time.Time
-	lastActivityBytes  int64
-	hasActivitySample  bool
+	activityMu        sync.Mutex
+	lastActivity      time.Time
+	lastActivityBytes int64
+	hasActivitySample bool
 }
 
 type managed struct {
@@ -223,6 +225,19 @@ func New(cfg Config, database *db.DB) (*Manager, error) {
 		clientCfg.DefaultStorage = storage.NewFile(cfg.CacheDir)
 	}
 
+	streamMode := DefaultStreamCacheMode
+	if raw, err := database.GetSetting("stream_cache_mode"); err == nil && strings.TrimSpace(raw) != "" {
+		streamMode = NormalizeStreamCacheMode(raw)
+	}
+	streamRAMMB := StreamRAMCacheMinMB
+	if raw, err := database.GetSetting("stream_ram_limit_mb"); err == nil && strings.TrimSpace(raw) != "" {
+		if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); parseErr == nil {
+			streamRAMMB = NormalizeRAMCacheLimitMB(parsed)
+		}
+	}
+	streamCache := newStreamRAMCacheConfig(streamMode, streamRAMMB<<20, streamRAMWindowBehind, streamRAMWindowAhead)
+	clientCfg.DefaultStorage = wrapStorageClient(clientCfg.DefaultStorage, streamCache)
+
 	client, err := at.NewClient(clientCfg)
 	if err != nil {
 		return nil, fmt.Errorf("torrent: new client: %w", err)
@@ -232,6 +247,7 @@ func New(cfg Config, database *db.DB) (*Manager, error) {
 	m := &Manager{
 		db:            database,
 		client:        client,
+		streamCache:   streamCache,
 		cfg:           cfg,
 		broker:        cfg.Broker,
 		torrents:      make(map[string]*managed),
@@ -305,6 +321,15 @@ func (m *Manager) Close() {
 			_ = mh.storage.Close()
 		}
 	}
+	if m.streamCache != nil {
+		m.streamCache.Close()
+	}
+}
+
+func (m *Manager) attachStreamTorrent(hash string, t *at.Torrent) {
+	if m.streamCache != nil && t != nil {
+		m.streamCache.AttachTorrent(hash, t)
+	}
 }
 
 func (m *Manager) notify(typ string, data any) {
@@ -324,13 +349,14 @@ func (m *Manager) newReplacementStorage(dir string) (storage.ClientImplCloser, e
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("torrent: create replacement cache: %w", err)
 	}
-	return storage.NewFileOpts(storage.NewFileClientOpts{
+	base := storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir: dir,
 		TorrentDirMaker: func(baseDir string, _ *metainfo.Info, _ metainfo.Hash) string {
 			return baseDir
 		},
 		PieceCompletion: storage.NewMapPieceCompletion(),
-	}), nil
+	})
+	return wrapStorageClient(base, m.streamCache), nil
 }
 
 // AddPeerClient links a torrent to another local client. It is primarily
@@ -396,6 +422,7 @@ func (m *Manager) addMagnet(uri, storageDir string) (string, error) {
 		cleanup()
 		return "", fmt.Errorf("%w: %s", ErrTorrentExists, hash)
 	}
+	m.attachStreamTorrent(hash, t)
 
 	m.mu.Lock()
 	mh := &managed{
@@ -497,6 +524,7 @@ func (m *Manager) addTorrentBytes(data []byte, storageDir string, parentID int64
 		cleanup()
 		return "", fmt.Errorf("%w: %s", ErrTorrentExists, hash)
 	}
+	m.attachStreamTorrent(hash, t)
 
 	m.mu.Lock()
 	mh := &managed{
@@ -1037,6 +1065,7 @@ func (m *Manager) restore() error {
 			log.Printf("booktorr: cannot restore torrent %s: %v", row.InfoHash, err)
 			continue
 		}
+		m.attachStreamTorrent(row.InfoHash, t)
 
 		mh := &managed{
 			t:             t,
@@ -1623,6 +1652,49 @@ func (m *Manager) CacheLimitMB() int64 {
 	return m.cacheLimit >> 20
 }
 
+// StreamCacheMode reports where audio streaming pieces are cached: RAM or disk.
+func (m *Manager) StreamCacheMode() string {
+	if m == nil || m.streamCache == nil {
+		return DefaultStreamCacheMode
+	}
+	return m.streamCache.Mode()
+}
+
+// SetStreamCacheMode switches the audio streaming cache immediately for new
+// piece writes. Active streams finish their current window and switch on the
+// next read/request.
+func (m *Manager) SetStreamCacheMode(mode string) {
+	if m == nil || m.streamCache == nil {
+		return
+	}
+	m.streamCache.SetMode(mode)
+}
+
+// RAMCacheBytes reports allocated RAM cache bytes for audio streaming.
+func (m *Manager) RAMCacheBytes() int64 {
+	if m == nil || m.streamCache == nil {
+		return 0
+	}
+	return m.streamCache.Bytes()
+}
+
+// RAMCacheLimitBytes reports the RAM cache budget in bytes.
+func (m *Manager) RAMCacheLimitBytes() int64 {
+	if m == nil || m.streamCache == nil {
+		return StreamRAMCacheLimit
+	}
+	return m.streamCache.LimitBytes()
+}
+
+// SetRAMCacheLimitMB changes the RAM cache budget for audio streaming.
+func (m *Manager) SetRAMCacheLimitMB(mb int64) {
+	if m == nil || m.streamCache == nil {
+		return
+	}
+	mb = NormalizeRAMCacheLimitMB(mb)
+	m.streamCache.SetLimitBytes(mb << 20)
+}
+
 // SetNetworkPaused softly stops or resumes torrent payload transfer. The HTTP
 // server, metadata and already cached pieces stay available, which is what the
 // Android "Only Wi-Fi" mode needs when the phone moves to mobile data.
@@ -1679,28 +1751,61 @@ func (m *Manager) OpenAudioTrack(ctx context.Context, hash, filePath string, pre
 	if f == nil {
 		return nil, fmt.Errorf("%w: %s", ErrFileNotFound, filePath)
 	}
-	if err := m.prepareSparsePart(mh, f); err != nil {
-		return nil, err
+	streamHash := mh.hash
+	if streamHash == "" && mh.t != nil {
+		streamHash = mh.t.InfoHash().HexString()
+	}
+	ramMode := m.streamCache != nil && m.streamCache.Mode() == StreamCacheModeRAM
+	if !ramMode {
+		if err := m.prepareSparsePart(mh, f); err != nil {
+			return nil, err
+		}
 	}
 	key := m.localPathFor(mh, f)
 	m.acquireReader(key)
+	var streamReg *ramStream
+	if m.streamCache != nil {
+		streamReg = m.streamCache.RegisterStream(streamHash, f)
+	}
 	reader, err := NewTorrentFileReaderAt(ctx, f, nil, m.cfg.FailoverTimeout)
 	if err != nil {
+		if streamReg != nil {
+			streamReg.Close()
+		}
 		m.releaseReader(key)
 		return nil, err
 	}
 	readahead := audioReadahead
-	if f.Length() < audioWholeLimit {
+	if ramMode {
+		// RAM mode keeps the read window bounded so a small chapter does not
+		// pull the whole file into memory at once.
+		if f.Length() < readahead {
+			readahead = f.Length()
+		}
+	} else if f.Length() < audioWholeLimit {
 		readahead = f.Length()
 	}
 	reader.SetReadahead(readahead)
 	stream := NewAudioStream(reader, prefetch)
-	stream.onClose = func() { m.releaseReader(key) }
+	if streamReg != nil {
+		stream.onPos = streamReg.UpdatePosition
+	}
+	stream.onClose = func() {
+		if streamReg != nil {
+			streamReg.Close()
+		}
+		m.releaseReader(key)
+	}
 	return stream, nil
 }
 
 // PrefetchAudioTrack warms the first n bytes of the next chapter.
 func (m *Manager) PrefetchAudioTrack(ctx context.Context, hash, filePath string, n int64) {
+	if m.streamCache != nil && m.streamCache.Mode() == StreamCacheModeRAM {
+		// Disk-backed prefetch would write payload to flash during RAM
+		// streaming; the next chapter will read ahead on its own.
+		return
+	}
 	mh, err := m.get(hash)
 	if err != nil {
 		return
@@ -1862,9 +1967,24 @@ func sourceFile(t *at.Torrent, src db.BookSource) *at.File {
 	return findFile(t, src.FileName)
 }
 
+// pinStreamDisk forces the file's pieces through the disk cache while an
+// explicit download needs a real local file, even when RAM streaming is on.
+func (m *Manager) pinStreamDisk(mh *managed, f *at.File) func() {
+	if m.streamCache == nil || f == nil {
+		return func() {}
+	}
+	hash := mh.hash
+	if hash == "" && mh.t != nil {
+		hash = mh.t.InfoHash().HexString()
+	}
+	return m.streamCache.PinDisk(hash, f.BeginPieceIndex(), f.EndPieceIndex())
+}
+
 // downloadFileStall waits for a file but abandons a source that makes no
 // progress for FailoverTimeout.
 func (m *Manager) downloadFileStall(ctx context.Context, mh *managed, f *at.File, progress ProgressFunc) error {
+	releaseDisk := m.pinStreamDisk(mh, f)
+	defer releaseDisk()
 	if fileComplete(f) {
 		if progress != nil {
 			progress(f.Length(), f.Length())
@@ -1920,6 +2040,8 @@ func (m *Manager) downloadFileStall(ctx context.Context, mh *managed, f *at.File
 }
 
 func (m *Manager) downloadFile(ctx context.Context, mh *managed, f *at.File, progress func(done, total int64)) error {
+	releaseDisk := m.pinStreamDisk(mh, f)
+	defer releaseDisk()
 	if fileComplete(f) {
 		if progress != nil {
 			progress(f.Length(), f.Length())
@@ -2038,7 +2160,9 @@ func (m *Manager) FileComplete(hash, path string) (bool, error) {
 	if f == nil {
 		return false, nil
 	}
-	return fileComplete(f), nil
+	// Pieces cached only in RAM are not a local file yet: callers such as
+	// cover lookup read the final path from disk.
+	return fileComplete(f) && m.fileOnDisk(mh, f), nil
 }
 
 // FileLocalPath returns the on-disk path of a torrent file by name without
@@ -2267,6 +2391,9 @@ func (m *Manager) cacheLogicalSize() int64 {
 // The two differ for sparse .part files: clearing a 2.8 GB placeholder may
 // release only the few megabytes that were really allocated.
 func (m *Manager) ClearCache() (freed, cleared int64) {
+	if m.streamCache != nil {
+		m.streamCache.ClearInactive()
+	}
 	before := m.CacheSizeOnDisk()
 	beforeLogical := m.cacheLogicalSize()
 	last := before
@@ -2296,6 +2423,9 @@ func (m *Manager) ClearCache() (freed, cleared int64) {
 // goroutine after an HTTP response has finished with a cache file.
 func (m *Manager) EvictCache() {
 	m.evictCache(0)
+	if m.streamCache != nil {
+		m.streamCache.triggerEvict(false)
+	}
 }
 
 // cacheEvictionGrace keeps freshly written cache files out of automatic

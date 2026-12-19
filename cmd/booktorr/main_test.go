@@ -274,6 +274,54 @@ func requireNoTorrent(t *testing.T, database *db.DB, hash string) {
 	}
 }
 
+func TestApplyHostModeBinding(t *testing.T) {
+	base := t.TempDir()
+	database, err := db.Open(filepath.Join(base, "booktorr.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+
+	// No flags and no saved setting: host mode is on by default.
+	opts := runOptions{Port: 8090}
+	if err := applyHostModeBinding(database, &opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Host != "0.0.0.0" {
+		t.Fatalf("default host = %q, want 0.0.0.0", opts.Host)
+	}
+
+	// Saved host_mode=false binds loopback only.
+	if err := database.SetSetting("host_mode", "false"); err != nil {
+		t.Fatal(err)
+	}
+	opts = runOptions{Port: 8090}
+	if err := applyHostModeBinding(database, &opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Host != "127.0.0.1" {
+		t.Fatalf("saved host mode off host = %q, want 127.0.0.1", opts.Host)
+	}
+
+	// Explicit -host 0.0.0.0 enables and persists host mode.
+	opts = runOptions{Host: "0.0.0.0", HostSet: true}
+	if err := applyHostModeBinding(database, &opts); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := database.GetSetting("host_mode"); !truthy(raw) {
+		t.Fatalf("explicit 0.0.0.0 host_mode = %q, want true", raw)
+	}
+
+	// Explicit loopback -addr disables and persists host mode.
+	opts = runOptions{Addr: "127.0.0.1:18095", AddrSet: true}
+	if err := applyHostModeBinding(database, &opts); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := database.GetSetting("host_mode"); truthy(raw) {
+		t.Fatalf("explicit loopback host_mode = %q, want false", raw)
+	}
+}
+
 func TestReplaceRootDoesNotResurrectOldTorrentOnAutoImport(t *testing.T) {
 	env := newAutoImportEnv(t)
 	eventsCh, unsubscribe := env.broker.Subscribe()

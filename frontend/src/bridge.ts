@@ -13,6 +13,7 @@ export interface NativePrefs {
   background_server: boolean;
   remote_mode?: boolean;
   remote_url?: string;
+  host_mode?: boolean;
 }
 
 export interface BookTorrBridge {
@@ -26,6 +27,10 @@ export interface BookTorrBridge {
   setStopLocalOnRemote(enabled: boolean): void;
   setLocalAuth(user: string, pass: string, enabled: boolean): void;
   setRemoteMode(remote: boolean, url: string, user: string, pass: string, token: string): void;
+  startLanScan(timeoutMs: number): void;
+  getLanScanResult(): string;
+  getHostMode(): boolean;
+  setHostMode(enabled: boolean): void;
   stopLocalServer(): void;
   startLocalServer(): void;
   restartLocalServer(): void;
@@ -37,6 +42,18 @@ export interface BookTorrBridge {
   getInstalledAudioPlayers(): string;
   getInstalledBookReaders(): string;
   openAudio(url: string, packageName: string, sourceID?: number): void;
+  updateAudioSession(
+    title: string,
+    artist: string,
+    chapter: string,
+    playing: boolean,
+    active: boolean,
+    positionMs: number,
+    durationMs: number,
+    speed: number,
+    hasPrevious: boolean,
+    hasNext: boolean,
+  ): void;
   openBook(urlOrPath: string, mimeType: string, packageName: string): void;
   saveShelfBackup(json: string): string;
   openShelfFolder(): string;
@@ -83,6 +100,7 @@ export function loadNativePrefs(): NativePrefs {
     }
     if (typeof data.remote_mode === 'boolean') result.remote_mode = data.remote_mode;
     if (typeof data.remote_url === 'string') result.remote_url = data.remote_url;
+    if (typeof data.host_mode === 'boolean') result.host_mode = data.host_mode;
   } catch (err) {
     console.error(err);
   }

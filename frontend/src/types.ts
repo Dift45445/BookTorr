@@ -92,6 +92,7 @@ export interface ShelfItem {
   translators?: string;
   has_cover: boolean;
   cover_url?: string;
+  cover_version?: number;
   added_at: string;
   book: Book;
   search_snippet?: string;
@@ -205,6 +206,11 @@ export interface UpdateStatusResponse {
 
 export interface Settings {
   cache_limit_mb: number;
+  stream_cache_mode: 'ram' | 'disk' | string;
+  stream_ram_bytes: number;
+  stream_ram_limit_bytes: number;
+  stream_ram_limit_min_mb: number;
+  stream_ram_limit_max_mb: number;
   auth_enabled: boolean;
   auth_user: string;
   auth_pass: string;
@@ -214,6 +220,9 @@ export interface Settings {
   remote_url: string;
   remote_user: string;
   remote_pass: string;
+  host_mode: boolean;
+  instance_id: string;
+  connected_clients: number;
   listen_port: number;
   lan_ips: string[];
   app_urls: string[];
@@ -221,7 +230,12 @@ export interface Settings {
   db_bytes: number;
   cache_bytes: number;
   shelf_bytes: number;
+  covers_bytes: number;
   data_bytes: number;
+  books_dir: string;
+  covers_dir: string;
+  default_books_dir: string;
+  default_covers_dir: string;
   disk_free_bytes: number;
   disk_total_bytes: number;
   torrent_bt_port: number;
