@@ -8,8 +8,8 @@ import (
 )
 
 var (
-	Version   = "1.0.3"
-	Commit    = "v1.0.3"
+	Version   = "1.0.4"
+	Commit    = "v1.0.4"
 	BuildDate = ""
 	Channel   = "release"
 )

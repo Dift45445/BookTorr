@@ -1,4 +1,4 @@
-# BookTorr release build v1.0.3.
+# BookTorr release build v1.0.4.
 #
 # Builds the signed release artifact set into dist/ without touching dist/data.
 # The Android APK is signed with the release keystore from
@@ -69,9 +69,9 @@ $oldGOARCH = $env:GOARCH
 $oldGOARM = $env:GOARM
 $oldCGO = $env:CGO_ENABLED
 $env:CGO_ENABLED = "0"
-$appVersion = "1.0.3"
+$appVersion = "1.0.4"
 $appChannel = "release"
-$appCommit = "v1.0.3"
+$appCommit = "v1.0.4"
 $buildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 $ldflags = "-s -w -X booktorr/internal/version.Version=$appVersion -X booktorr/internal/version.Channel=$appChannel -X booktorr/internal/version.Commit=$appCommit -X booktorr/internal/version.BuildDate=$buildDate"
 

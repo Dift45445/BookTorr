@@ -10,7 +10,7 @@ param(
 
 # Builds the latest.json consumed by BookTorr's in-app updater.
 # BaseURL is the directory containing the release assets, for example:
-#   https://github.com/Dift45445/BookTorr/releases/download/v1.0.3
+#   https://github.com/Dift45445/BookTorr/releases/download/v1.0.4
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $assetsDir = if ([System.IO.Path]::IsPathRooted($Dir)) { $Dir } else { Join-Path $root $Dir }
