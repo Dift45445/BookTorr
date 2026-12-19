@@ -17,23 +17,54 @@ Go (SQLite FTS5) · React & Gravity UI · OPDS · MCP · Android APK
 
 </div>
 
-BookTorr — self-hosted platform that turns e-book and audiobook torrents into a ready-to-use local library — serving added torrent libraries over OPDS, selective book extraction from large archives without full downloads, on-the-fly audiobook streaming, headless mode, MCP support, cross-platform builds for Windows, Linux, and Android.
+BookTorr is a cozy home library for e-books and audiobooks that runs right where you are — on your computer, Raspberry Pi, phone or tablet. Add a book torrent and BookTorr will parse it, organize your catalog and let you read and listen in one app, with no third-party servers or clouds.
 
-Simply add a .torrent file of any book library or collection — BookTorr indexes its contents and immediately serves it over OPDS, a web catalog, and MCP. Individual books are fetched on demand straight into e-readers and reading apps without downloading the whole torrent, while audiobooks stream directly to preferred external media players. Running fully locally with no third-party servers, it enables AI-agent automation and deploys across devices — from smartphones and desktops to x64 and ARM home servers.
+No manual unpacking and no waiting for a full download: the book you need is fetched on demand, audiobooks start instantly, and the built-in reader and player make the library comfortable every day. Want to use several devices? Just scan your local network and open the shared library from a phone, tablet or another computer.
 
 ## Features
 
-- **Catalog & Fast Search** — works with torrent releases, FB2/EPUB files, and INPX indexes. Full-text search (SQLite FTS5) with filters by genre, language, year, format and rating, saved presets and shareable search URLs; series collections with cards.
-- **Collections & Cycles** — series collections in the catalog, fetching missing books in a cycle, separating translations and editions, and a single "Add collection" action that also creates a shelf collection.
-- **My Shelf** — search across books, annotations and notes, grid/list views, sorting, grouping and long-press drag ordering, regular and smart collections, detailed book cards, and LiveLib CSV import. Upload custom covers (JPEG/PNG/WebP) and change books/covers folders in settings — existing files are moved automatically.
-- **Audiobooks & BookTorr Player** — built-in lightweight default audio player: compact bar and fullscreen mode, chapters, 0.5–3× speed, sleep timer, independent per-book progress with a wave fill on shelf cards, offline audio, RAM/disk streaming cache and Android background media session. External players remain available in settings.
-- **Built-in Book Reader** — FB2, EPUB, PDF, DjVu, TXT, RTF, MOBI and AZW3/KF8: table of contents, search, themes and typography, paginated/scrolled modes, PDF/DjVu fit/zoom, exact reading position and `reading_progress` sync, safe rendering with CSP and sanitizer. External readers remain as a fallback.
-- **Local Network** — BookTorr starts as a LAN host: in Settings → Connection scan the network, find another BookTorr and connect to it (login and password required when auth is enabled). The connecting device automatically stops being a host, while the host keeps host mode and shows connected clients in settings and console; the “Local server (host)” toggle controls it manually.
-- **OPDS Catalog** — built-in `/opds` endpoint for e-readers and reading apps (KOReader, Cool Reader, FBReader, etc.).
-- **MCP Server for AI Agents** — read-only library access via HTTP SSE (`/api/mcp`) or stdio (`booktorr -mcp`) for searching, browsing, inspecting metadata/TOC, and reading chapters. A setup guide is downloadable from the web UI and included in [`MCP_GUIDE.md`](MCP_GUIDE.md).
-- **App Updates** — check GitHub Releases, view release notes and install only with user confirmation; books, database, cache and settings are preserved.
-- **Adaptive UI** — clean interface built with React and Gravity UI for desktop and mobile, with automatic E-Ink display optimization.
-- **Android** — standalone app with the Go server and built-in reader/player: a fresh device starts as a LAN host, the local server runs while the app is open, background mode is optional, and downloaded books are kept in `Downloads/BookTorr`.
+### 📚 Catalog & Search
+- **Smart search** — find books by title, author, series and genre; filter by language, year, format and rating, save queries and browse the catalog with ease.
+- **Collections & cycles** — collect whole series, fetch missing books and keep editions and translations neatly separated.
+- **Living catalog** — beautiful cards with covers, descriptions and detailed book info; switch between grid and list views and pick the download format you need.
+- **Only what matters** — All / Text / Audio filter, proper search for titles with accents and quick access to favorites.
+
+### 📖 Built-in Book Reader
+- **All BookTorr formats** — FB2, EPUB, PDF, DjVu, TXT, RTF, MOBI and AZW3/KF8 open right inside the app.
+- **Reading comfort** — light, sepia, dark and E-Ink themes; font family, size, spacing, margins, page width, columns and Paginated / Scrolled modes.
+- **Easy navigation** — table of contents, in-book search with highlights, chapter and page navigation, progress slider.
+- **Never lose your place** — the reader remembers the exact position in every book and syncs reading progress with the library.
+- **PDF & DjVu** — Fit width and Fit page modes, zoom and lazy page loading.
+- **FB2 → EPUB** — one-click conversion for downloads and external readers.
+
+### 🎧 Audiobooks
+- **BookTorr Player** — lightweight built-in player enabled by default: compact bar and fullscreen mode, cover, chapters and large comfortable controls.
+- **Full control** — pause, ±15/30 second skip, 0.5–3× speed, sleep timer and chapter navigation.
+- **Remembers your place** — chapter, time and progress are saved for every book; shelf cards show a beautiful wave progress and the button switches to “Playing”.
+- **Offline & background** — download full audiobooks and listen in the background on Android with lock-screen controls; external players are still available.
+
+### 🗂️ My Shelf
+- **Your own order** — grid and list views, sorting, grouping, shelf search and long-press drag ordering, regular and smart collections.
+- **Custom covers** — upload your own cover for a book or audiobook and see it update across the shelf, catalog and player instantly.
+- **Custom folders** — choose where books, audio and covers are stored; BookTorr moves existing files and updates paths automatically.
+- **Reading history import** — add your LiveLib reading list to the shelf in one import.
+
+### 🌐 Local Network
+- **One server — all devices** — run BookTorr on a computer or Raspberry Pi and open the library from a phone, tablet or another PC.
+- **Server discovery** — open Settings, tap Scan network, pick a discovered BookTorr and connect; if authorization is enabled, enter your login and password.
+- **Host & client** — a new device starts as a host; after connecting to another server it automatically becomes a client. The “Local server (host)” toggle is always at hand.
+- **Shared together** — the host sees how many clients are connected, while a client device shows settings, speed, memory and shelf data from the connected server.
+
+### 📱 Android & Interface
+- **Android app** — a full library in your pocket: built-in player and reader, background downloads, books saved to `Downloads/BookTorr`.
+- **Modern design** — clean adaptive interface for desktop and mobile, large controls and bottom sheets on phones.
+- **E-Ink mode** — the interface automatically adapts to e-readers.
+
+### 🔌 Integrations & Updates
+- **OPDS** — connect third-party reading apps (KOReader, Cool Reader, FBReader and more).
+- **MCP for AI assistants** — search and read library books via MCP; the guide is included in [`MCP_GUIDE.md`](MCP_GUIDE.md).
+- **Auto-updates** — built-in update checks and installation only with your confirmation; books, settings and shelf stay intact.
+- **Cross-platform** — Windows, Linux (including Raspberry Pi) and Android.
 
 ## Quick Start
 
